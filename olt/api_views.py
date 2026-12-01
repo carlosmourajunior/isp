@@ -89,14 +89,30 @@ class CustomTokenObtainPairView(TokenObtainPairView):
         return response
 
 
+class StableOrderingFilter(filters.OrderingFilter):
+    """OrderingFilter com desempate fixo (olt, pk).
+
+    Sem isso, ordenar por coluna com valores repetidos (olt_rx_sig, pon, oper_state...) deixa o
+    Postgres livre pra ordenar os empatados de forma diferente a cada página, e a paginação
+    repete ou pula ONUs.
+    """
+    def filter_queryset(self, request, queryset, view):
+        queryset = super().filter_queryset(request, queryset, view)
+        ordem = list(queryset.query.order_by)
+        for desempate in ('olt_id', 'pk'):
+            if desempate not in ordem and f'-{desempate}' not in ordem:
+                ordem.append(desempate)
+        return queryset.order_by(*ordem)
+
+
 class ONUListAPIView(generics.ListAPIView):
     """
     Lista todas as ONUs com filtros e paginação
     """
-    queryset = ONU.objects.all().order_by('pon', 'position')
+    queryset = ONU.objects.all().order_by('olt_id', 'pon', 'position')
     serializer_class = ONUSerializer
     permission_classes = [IsAuthenticated]
-    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, StableOrderingFilter]
     filterset_fields = {
         'oper_state': ['exact'],
         'admin_state': ['exact'],
@@ -475,7 +491,12 @@ def olt_system_stats(request):
             },
             'last_updated': system_info.last_updated if system_info else None
         }
-        
+        # Uma entrada por OLT (modelo, CPU, memória, uptime), respeitando `?olt=`.
+        infos = OltSystemInfo.objects.select_related('olt').order_by('olt__name')
+        if olt_id is not None:
+            infos = infos.filter(olt_id=olt_id)
+        response_data['system_info_by_olt'] = OltSystemInfoSerializer(infos, many=True).data
+
         return Response(response_data)
         
     except Exception as e:

@@ -533,6 +533,14 @@ class OltSystemCollector:
             uptime_output = net_connect.send_command("show core1-uptime")
             uptime_data = self._parse_uptime(uptime_output)
 
+            # Modelo/CPU/memória são complementares: se o comando não existir nesta
+            # versão do ISAM, ficam vazios e o resto da coleta segue normal.
+            extras = {
+                'model': self._coletar_extra(net_connect, self.CMD_MODELO, self._parse_model) or '',
+                'cpu_percent': self._coletar_extra(net_connect, self.CMD_CPU, self._parse_cpu_percent),
+                'mem_percent': self._coletar_extra(net_connect, self.CMD_MEM, self._parse_mem_percent),
+            }
+
             # Atualizar ou criar registro (um por OLT)
             system_info, created = OltSystemInfo.objects.get_or_create(
                 olt=self.olt,
@@ -542,7 +550,8 @@ class OltSystemCollector:
                     'uptime_hours': uptime_data['hours'],
                     'uptime_minutes': uptime_data['minutes'],
                     'uptime_seconds': uptime_data['seconds'],
-                    'uptime_raw': uptime_data['raw']
+                    'uptime_raw': uptime_data['raw'],
+                    **extras,
                 }
             )
 
@@ -553,6 +562,8 @@ class OltSystemCollector:
                 system_info.uptime_minutes = uptime_data['minutes']
                 system_info.uptime_seconds = uptime_data['seconds']
                 system_info.uptime_raw = uptime_data['raw']
+                for campo, valor in extras.items():
+                    setattr(system_info, campo, valor)
                 system_info.save()
 
             return system_info
@@ -650,6 +661,41 @@ class OltSystemCollector:
         except Exception as e:
             logger.error(f"Erro ao coletar dados do sistema ({self.olt.name}): {e}")
             return None
+
+    # Comandos (AOS/ISAM) - variam entre versões; ajustar aqui se a OLT responder "invalid token".
+    CMD_MODELO = "show equipment shelf"
+    CMD_CPU = "show equipment slot detail"
+    CMD_MEM = "show equipment slot detail"
+
+    def _coletar_extra(self, net_connect, comando, parser):
+        try:
+            return parser(net_connect.send_command(comando))
+        except Exception as e:
+            logger.warning(f"Coleta '{comando}' falhou ({self.olt.name}): {e}")
+            return None
+
+    @staticmethod
+    def _parse_percent(output, padroes):
+        for padrao in padroes:
+            match = re.search(padrao, output or '', re.IGNORECASE)
+            if match:
+                valor = float(match.group(1))
+                if 0 <= valor <= 100:
+                    return valor
+        return None
+
+    def _parse_cpu_percent(self, output):
+        """Ex.: 'cpu-load : 23' ou 'CPU Usage : 23%'. None se não achar."""
+        return self._parse_percent(output, [r'cpu[\s-]*(?:load|usage|utili[sz]ation)\s*:?\s*(\d+(?:\.\d+)?)'])
+
+    def _parse_mem_percent(self, output):
+        """Ex.: 'mem-usage : 41' ou 'Memory Usage : 41%'. None se não achar."""
+        return self._parse_percent(output, [r'mem(?:ory)?[\s-]*(?:usage|load|utili[sz]ation)\s*:?\s*(\d+(?:\.\d+)?)'])
+
+    def _parse_model(self, output):
+        """Ex.: 'actual-type : fant-f' (tipo do shelf). Vazio se não achar."""
+        match = re.search(r'(?:actual[\s-]*type|model)\s*:?\s*([\w./-]+)', output or '', re.IGNORECASE)
+        return match.group(1) if match else ''
 
     def _parse_isam_release(self, output):
         """Extrai a versão ISAM do output"""

@@ -94,7 +94,8 @@ Resposta paginada: `count`, `next`, `previous` e `results` (50 ONUs por página)
 - `cliente_fibra`: Filtrar por clientes fibra (true/false)
 - `olt_rx_sig`, `ont_rx_sig`: sinal em dBm, com `__gt`, `__gte`, `__lt`, `__lte` (ex.: `olt_rx_sig__lt=-29`)
 - `search`: Buscar por serial, MAC, descrição ou PON
-- `ordering`: Ordenar por campo (position, olt_rx_sig, pon); prefixo `-` para decrescente
+- `ordering`: Ordenar por campo (position, olt_rx_sig, pon); prefixo `-` para decrescente. Sempre
+  desempata por `olt` e `id`, então a paginação não repete nem pula ONUs. Sem `ordering`: `olt`, `pon`, `position`
 - `page`: Número da página
 
 **Exemplos:**
@@ -201,6 +202,10 @@ Authorization: Bearer <access_token>
     "uptime_seconds": 47,
     "uptime_raw": "System Up Time         : 958 days, 12:26:47.46 (hr:min:sec)",
     "total_uptime_hours": 23004,
+    "system_info_by_olt": [
+        {"olt": 1, "olt_name": "OLT Borda da Mata", "isam_release": "R6.2.03", "model": "fant-f",
+         "cpu_percent": 23.0, "mem_percent": 41.5, "uptime_days": 308}
+    ],
     "last_updated": "2026-11-17T11:34:08Z"
 }
 ```
@@ -289,6 +294,9 @@ Authorization: Bearer <access_token>
         "olt": 1,
         "olt_name": "OLT Borda da Mata",
         "isam_release": "R6.2.03",
+        "model": "fant-f",
+        "cpu_percent": 23.0,
+        "mem_percent": 41.5,
         "uptime_days": 308,
         "total_uptime_hours": 7397
     },
@@ -323,7 +331,7 @@ Authorization: Bearer <access_token>
 }
 ```
 > Sem `?olt=`: `slots_stats` e `temperature_stats` **somam todas as OLTs** (e `temperature_by_slot` junta
-> sensores de OLTs diferentes com o mesmo nome de slot), e `system_info` e `last_updated` são da OLT padrão.
+> sensores de OLTs diferentes com o mesmo nome de slot), e `system_info` e `last_updated` são da OLT padrão. `system_info_by_olt` traz uma entrada por OLT (todas, ou só a de `?olt=`); `model`, `cpu_percent` e `mem_percent` são `null`/vazio quando a coleta não conseguiu ler.
 > Com `?olt={id}`, tudo é daquela OLT. Limites: crítico a partir de 75 °C, aviso de 70 a 74 °C.
 > Considera só placas e sensores ativos.
 

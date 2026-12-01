@@ -142,3 +142,24 @@ class ParseOpticsOutputTests(SimpleTestCase):
         self.assertEqual(resultado[('1/1/1/1', 3)], (None, None))
         self.assertEqual(resultado[('1/1/3/12', 14)], (-18.922, 2.08))
         self.assertEqual(len(resultado), 3)
+
+
+class SystemInfoExtrasParserTests(SimpleTestCase):
+    """Modelo/CPU/memória do OltSystemCollector. Texto de exemplo presumido: conferir com a OLT real."""
+
+    def setUp(self):
+        from olt.utils import OltSystemCollector
+        self.c = OltSystemCollector.__new__(OltSystemCollector)
+
+    def test_cpu_e_memoria(self):
+        self.assertEqual(self.c._parse_cpu_percent("cpu-load : 23"), 23.0)
+        self.assertEqual(self.c._parse_mem_percent("Memory Usage : 41.5%"), 41.5)
+
+    def test_nao_achou_ou_fora_da_faixa_vira_none(self):
+        self.assertIsNone(self.c._parse_cpu_percent("invalid token"))
+        self.assertIsNone(self.c._parse_cpu_percent("cpu-load : 250"))
+        self.assertIsNone(self.c._parse_mem_percent(""))
+
+    def test_modelo(self):
+        self.assertEqual(self.c._parse_model("actual-type : fant-f"), 'fant-f')
+        self.assertEqual(self.c._parse_model("nada"), '')

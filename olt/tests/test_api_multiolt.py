@@ -22,6 +22,18 @@ class MultiOltApiTests(APITestCase):
                                              tca_low=tca_low, tca_high=tca_high, shutdown_low=sd_low,
                                              shutdown_high=sd_high, is_active=ativo)
 
+    # ---- /api/onus/ ordenação ----
+    def test_onus_ordenadas_por_coluna_repetida_nao_repetem_nem_pulam_entre_paginas(self):
+        # olt_rx_sig igual em todas: sem desempate a paginação é instável
+        for i in range(60):
+            self.onu(self.olt1 if i % 2 else self.olt2, '1/1/1/1', i + 1, f'S{i:03d}')
+        vistos = []
+        for pagina in (1, 2):
+            dados = self.client.get('/api/onus/', {'ordering': 'olt_rx_sig', 'page': pagina}).json()
+            vistos += [o['id'] for o in dados['results']]
+        self.assertEqual(len(vistos), 60)
+        self.assertEqual(len(set(vistos)), 60)
+
     # ---- /api/onus/pon/{pon}/ ----
     def test_pon_com_barras_funciona_e_separa_por_olt(self):
         self.onu(self.olt1, '1/1/1/5', 1, 'A1')
@@ -82,7 +94,12 @@ class MultiOltApiTests(APITestCase):
         self.assertEqual((geral['temperature_stats']['critical_temperatures'],
                           geral['temperature_stats']['warning_temperatures']), (1, 1))
 
+        self.assertEqual([i['isam_release'] for i in geral['system_info_by_olt']], ['R1', 'R2'])
+        for chave in ('model', 'cpu_percent', 'mem_percent'):
+            self.assertIn(chave, geral['system_info_by_olt'][0])
+
         olt2 = self.client.get(f'/api/olt/system-stats/?olt={self.olt2.id}').json()
+        self.assertEqual(len(olt2['system_info_by_olt']), 1)
         self.assertEqual(olt2['slots_stats']['total_slots'], 1)
         self.assertEqual(olt2['system_info']['isam_release'], 'R2')
         self.assertEqual(olt2['temperature_stats']['max_temperature'], 76)

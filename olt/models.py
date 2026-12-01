@@ -171,6 +171,11 @@ class OltSystemInfo(models.Model):
 
     # Informações de software
     isam_release = models.CharField(max_length=50, verbose_name="ISAM Release")
+
+    # Modelo do equipamento e carga atual; null = a coleta não conseguiu ler (ou ainda não rodou)
+    model = models.CharField(max_length=100, blank=True, default='', verbose_name="Modelo")
+    cpu_percent = models.FloatField(null=True, blank=True, verbose_name="CPU (%)")
+    mem_percent = models.FloatField(null=True, blank=True, verbose_name="Memória (%)")
     
     # Informações de uptime
     uptime_days = models.IntegerField(verbose_name="Uptime (dias)", default=0)

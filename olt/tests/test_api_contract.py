@@ -125,7 +125,7 @@ class AuthenticatedApiContractTests(APITestCase):
         self.assertEqual(
             set(response.data.keys()),
             {
-                'id', 'olt', 'olt_name', 'isam_release', 'uptime_days', 'uptime_hours', 'uptime_minutes',
+                'id', 'olt', 'olt_name', 'isam_release', 'model', 'cpu_percent', 'mem_percent', 'uptime_days', 'uptime_hours', 'uptime_minutes',
                 'uptime_seconds', 'uptime_raw', 'total_uptime_hours', 'last_updated',
             },
         )
