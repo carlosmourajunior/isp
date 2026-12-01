@@ -163,6 +163,10 @@ class ONUDetailSerializer(ONUSerializer):
 class OltSystemInfoSerializer(serializers.ModelSerializer):
     total_uptime_hours = serializers.ReadOnlyField()
     olt_name = serializers.CharField(source='olt.name', read_only=True, default=None)
+    model = serializers.SerializerMethodField()
+
+    def get_model(self, obj):
+        return obj.olt.equipment_model if obj.olt else ''
 
     class Meta:
         model = OltSystemInfo

@@ -211,7 +211,9 @@ export function DashboardPage() {
                   <thead>
                     <tr className="border-b border-border text-left text-xs text-muted-foreground">
                       <th className="px-5 py-3 font-medium">OLT</th>
+                      <th className="px-5 py-3 font-medium">Modelo</th>
                       <th className="px-5 py-3 font-medium">Versão / Uptime</th>
+                      <th className="px-5 py-3 font-medium">CPU / Memória</th>
                       <th className="px-5 py-3 font-medium">Slots</th>
                       <th className="px-5 py-3 font-medium">Temperatura</th>
                     </tr>
@@ -221,6 +223,9 @@ export function DashboardPage() {
                       <tr key={olt.id} className="border-b border-border last:border-0">
                         <td className="px-5 py-3 font-medium text-foreground">{olt.name}</td>
                         <td className="px-5 py-3 text-muted-foreground">
+                          {olt.system_info?.model || '—'}
+                        </td>
+                        <td className="px-5 py-3 text-muted-foreground">
                           {olt.system_info ? (
                             <>
                               {olt.system_info.isam_release} · {olt.system_info.uptime_days} dias
@@ -228,6 +233,11 @@ export function DashboardPage() {
                           ) : (
                             'Sem dados'
                           )}
+                        </td>
+                        <td className="px-5 py-3 text-muted-foreground">
+                          {olt.system_info?.cpu_percent != null ? `${olt.system_info.cpu_percent.toFixed(0)}%` : '—'}
+                          {' / '}
+                          {olt.system_info?.mem_percent != null ? `${olt.system_info.mem_percent.toFixed(0)}%` : '—'}
                         </td>
                         <td className="px-5 py-3">
                           <span className="text-emerald-600 dark:text-emerald-400">

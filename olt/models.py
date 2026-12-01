@@ -46,6 +46,20 @@ class Olt(models.Model):
     def __str__(self):
         return self.name
 
+    @property
+    def equipment_model(self):
+        """FX-8 se a OLT tem mais de 4 slots de LT, senão FX-4.
+
+        Conta o maior slot de LT visto na coleta (`lt:1/1/N`) e o `slot_count` cadastrado, o que for maior.
+        """
+        maior = self.slot_count or 0
+        for nome in self.slots.filter(is_active=True, slot_name__startswith='lt:').values_list('slot_name', flat=True):
+            try:
+                maior = max(maior, int(nome.split('/')[-1]))
+            except ValueError:
+                pass
+        return 'FX-8' if maior > 4 else 'FX-4'
+
 
 class OltUsers(models.Model):
 
@@ -172,8 +186,7 @@ class OltSystemInfo(models.Model):
     # Informações de software
     isam_release = models.CharField(max_length=50, verbose_name="ISAM Release")
 
-    # Modelo do equipamento e carga atual; null = a coleta não conseguiu ler (ou ainda não rodou)
-    model = models.CharField(max_length=100, blank=True, default='', verbose_name="Modelo")
+    # Carga atual; null = a coleta não conseguiu ler (ou ainda não rodou)
     cpu_percent = models.FloatField(null=True, blank=True, verbose_name="CPU (%)")
     mem_percent = models.FloatField(null=True, blank=True, verbose_name="Memória (%)")
     

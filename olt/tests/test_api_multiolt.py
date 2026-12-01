@@ -97,6 +97,18 @@ class MultiOltApiTests(APITestCase):
         self.assertEqual([i['isam_release'] for i in geral['system_info_by_olt']], ['R1', 'R2'])
         for chave in ('model', 'cpu_percent', 'mem_percent'):
             self.assertIn(chave, geral['system_info_by_olt'][0])
+        self.assertEqual(geral['system_info_by_olt'][0]['model'], 'FX-4')
+
+    def test_modelo_fx8_quando_tem_mais_de_4_slots_de_lt(self):
+        OltSlot.objects.create(olt=self.olt1, slot_name='lt:1/1/6', actual_type='fglt-b', enabled=True,
+                               error_status='no-error', availability='available')
+        self.olt2.slot_count = 8
+        self.olt2.save()
+        self.assertEqual(self.olt1.equipment_model, 'FX-8')
+        self.assertEqual(self.olt2.equipment_model, 'FX-8')
+        self.olt2.slot_count = 4
+        self.olt2.save()
+        self.assertEqual(self.olt2.equipment_model, 'FX-4')
 
         olt2 = self.client.get(f'/api/olt/system-stats/?olt={self.olt2.id}').json()
         self.assertEqual(len(olt2['system_info_by_olt']), 1)

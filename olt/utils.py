@@ -533,10 +533,9 @@ class OltSystemCollector:
             uptime_output = net_connect.send_command("show core1-uptime")
             uptime_data = self._parse_uptime(uptime_output)
 
-            # Modelo/CPU/memória são complementares: se o comando não existir nesta
+            # CPU/memória são complementares: se o comando não existir nesta
             # versão do ISAM, ficam vazios e o resto da coleta segue normal.
             extras = {
-                'model': self._coletar_extra(net_connect, self.CMD_MODELO, self._parse_model) or '',
                 'cpu_percent': self._coletar_extra(net_connect, self.CMD_CPU, self._parse_cpu_percent),
                 'mem_percent': self._coletar_extra(net_connect, self.CMD_MEM, self._parse_mem_percent),
             }
@@ -663,9 +662,9 @@ class OltSystemCollector:
             return None
 
     # Comandos (AOS/ISAM) - variam entre versões; ajustar aqui se a OLT responder "invalid token".
-    CMD_MODELO = "show equipment shelf"
-    CMD_CPU = "show equipment slot detail"
-    CMD_MEM = "show equipment slot detail"
+    # `show system cpu-load nt-a`/`lt:` volta "0 idle" (monitor desligado nesta OLT); o uso real vem do core1-cpu.
+    CMD_CPU = "show system core1-cpu"
+    CMD_MEM = "show system memory-usage nt-a detail"
 
     def _coletar_extra(self, net_connect, comando, parser):
         try:
@@ -677,7 +676,7 @@ class OltSystemCollector:
     @staticmethod
     def _parse_percent(output, padroes):
         for padrao in padroes:
-            match = re.search(padrao, output or '', re.IGNORECASE)
+            match = re.search(padrao, output or '', re.IGNORECASE | re.MULTILINE)
             if match:
                 valor = float(match.group(1))
                 if 0 <= valor <= 100:
@@ -685,17 +684,15 @@ class OltSystemCollector:
         return None
 
     def _parse_cpu_percent(self, output):
-        """Ex.: 'cpu-load : 23' ou 'CPU Usage : 23%'. None se não achar."""
-        return self._parse_percent(output, [r'cpu[\s-]*(?:load|usage|utili[sz]ation)\s*:?\s*(\d+(?:\.\d+)?)'])
+        """Usa 'Busiest Core Utilization' do `show system core1-cpu` (cai pra linha 'Usage'). None se não achar."""
+        return self._parse_percent(output, [
+            r'Busiest Core Utilization\s+[\d,]+\s+(\d+(?:\.\d+)?)%',
+            r'^\s*Usage\s+[\d,]+\s+(\d+(?:\.\d+)?)%',
+        ])
 
     def _parse_mem_percent(self, output):
-        """Ex.: 'mem-usage : 41' ou 'Memory Usage : 41%'. None se não achar."""
-        return self._parse_percent(output, [r'mem(?:ory)?[\s-]*(?:usage|load|utili[sz]ation)\s*:?\s*(\d+(?:\.\d+)?)'])
-
-    def _parse_model(self, output):
-        """Ex.: 'actual-type : fant-f' (tipo do shelf). Vazio se não achar."""
-        match = re.search(r'(?:actual[\s-]*type|model)\s*:?\s*([\w./-]+)', output or '', re.IGNORECASE)
-        return match.group(1) if match else ''
+        """'used-portion(%) : 85' do `show system memory-usage nt-a detail`. None se não achar."""
+        return self._parse_percent(output, [r'used-portion\(%\)\s*:\s*(\d+(?:\.\d+)?)'])
 
     def _parse_isam_release(self, output):
         """Extrai a versão ISAM do output"""

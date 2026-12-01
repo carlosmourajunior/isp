@@ -145,21 +145,28 @@ class ParseOpticsOutputTests(SimpleTestCase):
 
 
 class SystemInfoExtrasParserTests(SimpleTestCase):
-    """Modelo/CPU/memória do OltSystemCollector. Texto de exemplo presumido: conferir com a OLT real."""
+    """Modelo/CPU/memória do OltSystemCollector. CPU e memória usam saída real da OLT."""
 
     def setUp(self):
         from olt.utils import OltSystemCollector
         self.c = OltSystemCollector.__new__(OltSystemCollector)
 
+    CORE1_CPU = """
+Total                                   499,205         100.00%
+   Idle                                 417,409          83.61%
+   Usage                                 81,796          16.38%
+Busiest Core Utilization                 81,796          16.38%
+"""
+    MEMORIA = "                  slot : nt-a    total(mb) : 1563      used(mb) : 1334     used-portion(%) : 85"
+
     def test_cpu_e_memoria(self):
-        self.assertEqual(self.c._parse_cpu_percent("cpu-load : 23"), 23.0)
-        self.assertEqual(self.c._parse_mem_percent("Memory Usage : 41.5%"), 41.5)
+        self.assertEqual(self.c._parse_cpu_percent(self.CORE1_CPU), 16.38)
+        self.assertEqual(self.c._parse_mem_percent(self.MEMORIA), 85.0)
+
+    def test_cpu_cai_pra_linha_usage_sem_busiest(self):
+        self.assertEqual(self.c._parse_cpu_percent("   Usage    81,796    16.38%"), 16.38)
 
     def test_nao_achou_ou_fora_da_faixa_vira_none(self):
         self.assertIsNone(self.c._parse_cpu_percent("invalid token"))
-        self.assertIsNone(self.c._parse_cpu_percent("cpu-load : 250"))
+        self.assertIsNone(self.c._parse_mem_percent("used-portion(%) : 250"))
         self.assertIsNone(self.c._parse_mem_percent(""))
-
-    def test_modelo(self):
-        self.assertEqual(self.c._parse_model("actual-type : fant-f"), 'fant-f')
-        self.assertEqual(self.c._parse_model("nada"), '')

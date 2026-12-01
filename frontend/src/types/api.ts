@@ -75,6 +75,9 @@ export interface OltSystemInfo {
   olt: number | null
   olt_name: string | null
   isam_release: string
+  model: string
+  cpu_percent: number | null
+  mem_percent: number | null
   uptime_days: number
   uptime_hours: number
   uptime_minutes: number
