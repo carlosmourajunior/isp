@@ -9,7 +9,7 @@ interface OnuTarget {
 }
 
 /** Mostra o motivo devolvido pela API (ex.: permissão, falha na OLT) em vez de uma mensagem genérica. */
-function motivoDoErro(err: unknown): string {
+export function motivoDoErro(err: unknown): string {
   const data = (err as { response?: { data?: { message?: string; error?: string } } })?.response?.data
   return data?.message ?? data?.error ?? 'Verifique se você tem permissão para operar a OLT.'
 }
