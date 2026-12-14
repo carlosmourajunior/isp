@@ -1,6 +1,6 @@
 from django.urls import path
 from rest_framework_simplejwt.views import TokenRefreshView
-from . import api_views, cto_views, desconexoes_views, health_views, ixc_caixas_views, ixc_correcoes_views, onu_atualizar_views, sinal_views, user_activity_views, vistoria_views
+from . import api_views, pppoe_views, cto_views, desconexoes_views, health_views, ixc_caixas_views, ixc_correcoes_views, onu_atualizar_views, sinal_views, user_activity_views, vistoria_views
 
 app_name = 'api'
 
@@ -97,6 +97,9 @@ urlpatterns = [
     path('desconexoes/recorrentes/', desconexoes_views.desconexoes_recorrentes, name='desconexoes_recorrentes'),
     path('desconexoes/offline-ativos/', desconexoes_views.desconexoes_offline_ativos, name='desconexoes_offline_ativos'),
     path('desconexoes/massivas/', desconexoes_views.desconexoes_massivas, name='desconexoes_massivas'),
+    # Log PPPoE do NE8000 (desconexões e falhas de login) - olt/pppoe_views.py
+    path('pppoe/eventos/', pppoe_views.pppoe_eventos, name='pppoe_eventos'),
+    path('pppoe/resumo/', pppoe_views.pppoe_resumo, name='pppoe_resumo'),
 
     # Vistoria de CTO em campo (olt/vistoria_views.py)
     path('vistorias/', vistoria_views.vistoria_list, name='vistoria_list'),

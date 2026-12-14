@@ -10,6 +10,7 @@ import { DashboardPage } from '@/pages/DashboardPage'
 import { OnusPage } from '@/pages/onus/OnusPage'
 import { SinalPage } from '@/pages/sinal/SinalPage'
 import { DesconexoesPage } from '@/pages/desconexoes/DesconexoesPage'
+import { PppoeLogPage } from '@/pages/pppoe/PppoeLogPage'
 import { PortDetailPage } from '@/pages/onus/PortDetailPage'
 import { OltsPage } from '@/pages/OltsPage'
 import { PortasPage } from '@/pages/PortasPage'
@@ -80,6 +81,7 @@ function App() {
 
                   {/* Rede */}
                   <Route path="/olts" element={<OltsPage />} />
+                  <Route path="/pppoe" element={<PppoeLogPage />} />
                   <Route path="/portas" element={<PortasPage />} />
                   <Route path="/temperature-alerts" element={<TemperatureAlertsPage />} />
 

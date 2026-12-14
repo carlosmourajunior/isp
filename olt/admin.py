@@ -1,10 +1,11 @@
+from django import forms
 from django.contrib import admin
 from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils import timezone
 from django.contrib.admin import register
 from django.contrib import messages
-from olt.models import ONU, Olt, OltUsers, PlacaOnu, AllowedIP, OntEvent, OltSyslogMessage, OntSnapshot, SchedulerConfig, LtTravadaConfig, TelegramBotConfig, TelegramUsuario, Cto, ClienteFibraIxc, CtoInferencia, Vistoria, VistoriaPorta, CorrecaoIxc
+from olt.models import ONU, Olt, OltUsers, PlacaOnu, AllowedIP, OntEvent, OltSyslogMessage, OntSnapshot, SchedulerConfig, LtTravadaConfig, TelegramBotConfig, TelegramUsuario, Concentrador, PppoeEvento, Cto, ClienteFibraIxc, CtoInferencia, Vistoria, VistoriaPorta, CorrecaoIxc
 from olt.utils import olt_connector
 
 
@@ -241,6 +242,52 @@ class TelegramUsuarioAdmin(admin.ModelAdmin):
     def pode_comandar(self, obj):
         from olt.telegram_bot import usuario_autorizado
         return usuario_autorizado(obj.telegram_user_id) is not None
+
+
+class ConcentradorForm(forms.ModelForm):
+    # Senha nunca volta para a tela; em branco na edição = mantém a atual.
+    password = forms.CharField(widget=forms.PasswordInput(render_value=False), required=False, label="Senha SSH",
+                               help_text="Em branco mantém a senha atual.")
+
+    class Meta:
+        model = Concentrador
+        fields = '__all__'
+
+    def clean_password(self):
+        senha = self.cleaned_data.get('password')
+        if not senha:
+            if self.instance.pk:
+                return self.instance.password
+            raise forms.ValidationError("Informe a senha.")
+        return senha
+
+
+@register(Concentrador)
+class ConcentradorAdmin(admin.ModelAdmin):
+    form = ConcentradorForm
+    list_display = ('name', 'host', 'coleta_ativa', 'ultima_coleta_em', 'ultimo_resultado')
+    fieldsets = (
+        (None, {'fields': ('name', 'host', 'ssh_port', 'username', 'password', 'device_type', 'fuso_horario')}),
+        ('Coleta', {
+            'fields': ('coleta_ativa', 'ultima_coleta_em', 'ultima_coleta_ate', 'ultimo_resultado'),
+            'description': "Antes de ligar, teste com: manage.py testar_concentrador <nome> (não grava nada).",
+        }),
+    )
+    readonly_fields = ('ultima_coleta_em', 'ultima_coleta_ate', 'ultimo_resultado')
+
+
+@register(PppoeEvento)
+class PppoeEventoAdmin(admin.ModelAdmin):
+    list_display = ('ocorrido_em', 'tipo', 'username', 'ip', 'mac', 'vlan', 'categoria', 'motivo')
+    list_filter = ('tipo', 'categoria', 'concentrador')
+    search_fields = ('username', 'ip', 'mac')
+    date_hierarchy = 'ocorrido_em'
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
 
 
 @register(Cto)

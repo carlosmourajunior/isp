@@ -67,6 +67,15 @@ slots, alertas de sinal, disparo de sincronizações (RQ background jobs) e cada
   interruptores no admin ("Bot do Telegram"), ambos desligados por padrão: o bot e os
   comandos na OLT. Hoje a única ação na OLT é de leitura (`show equipment slot lt:1/1/<lt>`);
   o reset da placa entra no mesmo fluxo depois de combinado com o usuário.
+- **Log PPPoE do NE8000**: [olt/pppoe.py](olt/pppoe.py). O concentrador (BRAS Huawei NE8000,
+  model `Concentrador`, senha criptografada) é lido por SSH, **só leitura**, a cada minuto quando
+  "Coleta ligada" (desligada por padrão): `display aaa offline-record` e
+  `display aaa online-fail-record` com `time HH:MM:SS HH:MM:SS nop` (só hora, no relógio do
+  equipamento, em UTC na VIA01; janela que cruza a meia-noite vira duas consultas). O scheduler
+  só enfileira (`pppoe.tick()`); o SSH roda no `rq_worker`. Cada registro vira `PppoeEvento`
+  com o motivo traduzido (`CATEGORIAS`/`REGRAS`); janelas sobrepostas caem na constraint única.
+  Tela `/pppoe` (estilo log do Winbox, rolagem automática) via `GET /api/pppoe/eventos/` e
+  `/api/pppoe/resumo/`. Testar sem gravar: `manage.py testar_concentrador "<nome>" --bruto`.
 - **SSH para OLT**: `netmiko` (device_type `alcatel_aos`, definido por OLT cadastrada).
 - **Frontend**: React 19 + Vite + TypeScript, TanStack Query + TanStack Table, Tailwind 4,
   React Router 7, axios com interceptor de refresh de JWT.

@@ -9,7 +9,8 @@ e alarmes de nível de sinal que o sistema não usa. Retenção por uso:
 - eventos 'other' (RDI, nível de sinal): só consulta -> curto;
 - desconexões (LOS / ONT inativa) e dying gasp: base da inferência e do
   histórico do cliente -> longo;
-- snapshots de ONT: histórico de distância/sinal -> longo.
+- snapshots de ONT: histórico de distância/sinal -> longo;
+- eventos PPPoE (desconexões e falhas de login do NE8000) -> médio.
 
 Prazos configuráveis por variável de ambiente (dias).
 """
@@ -19,7 +20,7 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-from olt.models import OltSyslogMessage, OntEvent, OntSnapshot
+from olt.models import OltSyslogMessage, OntEvent, OntSnapshot, PppoeEvento
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,8 @@ def politicas():
          _dias('RETENCAO_EVENTOS_QUEDA_DIAS', 180)),
         ('snapshots de ONT', OntSnapshot.objects.all(), 'taken_at',
          _dias('RETENCAO_SNAPSHOTS_DIAS', 180)),
+        ('eventos PPPoE do concentrador', PppoeEvento.objects.all(), 'ocorrido_em',
+         _dias('RETENCAO_PPPOE_DIAS', 90)),
     ]
 
 
