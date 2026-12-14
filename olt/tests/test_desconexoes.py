@@ -177,3 +177,97 @@ class DesconexoesTests(APITestCase):
         self.assertEqual(r.status_code, 200)
         self.client.force_authenticate(None)
         self.assertEqual(self.client.get('/api/desconexoes/offline-ativos/').status_code, 401)
+
+
+class QuedasEmMassaTests(APITestCase):
+    """/api/desconexoes/massivas/: muitas ONUs caindo juntas e quem não voltou."""
+
+    def setUp(self):
+        self.client.force_authenticate(User.objects.create_user('u', password='p'))
+        self.olt = Olt.objects.create(name='OLT Centro', host='10.0.0.1', username='u', password='p')
+        self.agora = timezone.now()
+
+    def evento(self, serial, quando, pon='1/1/2/3', pos=1, tipo=OntEvent.TYPE_DYING_GASP, fim=False):
+        OntEvent.objects.create(olt=self.olt, occurred_at=quando, pon=pon, position=pos, serial=serial,
+                                event_type=tipo, is_clear=fim)
+
+    def apagao(self, n, inicio, pon='1/1/2/3', tipo=OntEvent.TYPE_DYING_GASP):
+        for i in range(n):
+            self.evento(f'S{pon[-3:]}{i}', inicio + timedelta(seconds=10 * i), pon=pon, pos=i + 1, tipo=tipo)
+        return [f'S{pon[-3:]}{i}' for i in range(n)]
+
+    def get(self, **params):
+        q = '&'.join(f'{k}={v}' for k, v in params.items())
+        return self.client.get(f'/api/desconexoes/massivas/?{q}').json()
+
+    def test_detecta_queda_em_massa_e_lista_so_quem_nao_voltou(self):
+        inicio = self.agora - timedelta(hours=3)
+        seriais = self.apagao(25, inicio)
+        # 20 voltaram pelo syslog, 2 pela coleta; 3 seguem fora
+        for s in seriais[:20]:
+            self.evento(s, inicio + timedelta(minutes=40), fim=True)
+        for s in seriais[20:22]:
+            OntSnapshot.objects.create(olt=self.olt, taken_at=inicio + timedelta(hours=1), pon='1/1/2/3',
+                                       position=1, serial=s, oper_state='up')
+        ClienteFibraIxc.objects.create(mac=seriais[24], nome='Maria', login='maria', is_active=True,
+                                       status_contrato='A', status_internet='A', vinculado=True, id_contrato='9')
+        # queda isolada no mesmo dia não vira incidente
+        self.evento('SOZINHA', inicio - timedelta(hours=1))
+
+        r = self.get(min_onus=20)
+        self.assertEqual(r['total'], 1)
+        inc = r['incidentes'][0]
+        self.assertEqual(inc['onus'], 25)
+        self.assertEqual(inc['voltaram'], 22)
+        self.assertEqual(inc['pendentes'], 3)
+        self.assertEqual(inc['causa'], 'energia')
+        self.assertEqual(sorted(i['serial'] for i in inc['itens']), sorted(seriais[22:]))
+        maria = next(i for i in inc['itens'] if i['serial'] == seriais[24])
+        self.assertEqual(maria['cliente_nome'], 'Maria')
+        self.assertEqual((maria['slot'], maria['port'], maria['position']), (2, 3, 25))
+        self.assertEqual(inc['pons'][0]['caidas'], 25)
+
+    def test_dying_gasp_e_inativa_da_mesma_onu_contam_uma_vez(self):
+        inicio = self.agora - timedelta(hours=1)
+        seriais = self.apagao(10, inicio)
+        for i, s in enumerate(seriais):
+            self.evento(s, inicio + timedelta(seconds=10 * i + 2), pos=i + 1, tipo=OntEvent.TYPE_INATIVA)
+        self.assertEqual(self.get(min_onus=11)['total'], 0)
+        self.assertEqual(self.get(min_onus=10)['incidentes'][0]['onus'], 10)
+
+    def test_coleta_antiga_com_onu_up_nao_conta_como_retorno(self):
+        inicio = self.agora - timedelta(minutes=30)
+        seriais = self.apagao(5, inicio)
+        for s in seriais:
+            ONU.objects.create(olt=self.olt, pon='1/1/2/3', position=1, mac='', serial=s, oper_state='up',
+                               desc1='', desc2='')
+            OntSnapshot.objects.create(olt=self.olt, taken_at=inicio - timedelta(hours=1), pon='1/1/2/3',
+                                       position=1, serial=s, oper_state='up')
+        self.assertEqual(self.get(min_onus=5)['incidentes'][0]['pendentes'], 5)
+
+    def test_rompimento_de_fibra_concentrado_numa_pon(self):
+        self.apagao(8, self.agora - timedelta(hours=2), tipo=OntEvent.TYPE_INATIVA)
+        inc = self.get(min_onus=8)['incidentes'][0]
+        self.assertEqual(inc['causa'], 'fibra')
+        self.assertEqual(inc['causa_rotulo'], 'Rompimento de fibra / PON')
+
+    def test_quedas_espalhadas_ou_fora_do_periodo_nao_viram_incidente(self):
+        for i in range(30):  # uma por hora: ruído normal
+            self.evento(f'R{i}', self.agora - timedelta(hours=i, minutes=1))
+        self.apagao(30, self.agora - timedelta(hours=60))
+        r = self.get(min_onus=5, horas=48)
+        self.assertEqual(r['total'], 0)
+        self.assertEqual(self.get(min_onus=5, horas=72)['total'], 1)
+
+    def test_dois_apagoes_separados_mais_recente_primeiro(self):
+        self.apagao(6, self.agora - timedelta(hours=10), pon='1/1/1/1')
+        self.apagao(6, self.agora - timedelta(hours=2), pon='1/1/1/2')
+        r = self.get(min_onus=6)
+        self.assertEqual(r['total'], 2)
+        self.assertGreater(r['incidentes'][0]['inicio'], r['incidentes'][1]['inicio'])
+
+    def test_exige_autenticacao_e_tolera_parametros_invalidos(self):
+        r = self.client.get('/api/desconexoes/massivas/?horas=x&min_onus=-5&janela_min=0')
+        self.assertEqual(r.status_code, 200)
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get('/api/desconexoes/massivas/').status_code, 401)

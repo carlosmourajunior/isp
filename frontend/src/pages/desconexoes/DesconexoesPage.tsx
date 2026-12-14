@@ -1,19 +1,30 @@
 import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Download } from 'lucide-react'
+import { Download, RotateCw } from 'lucide-react'
 import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { PageHeader } from '@/components/PageHeader'
 import { SelectFilter } from '@/components/SelectFilter'
+import { ConfirmDialog, useConfirmDialog } from '@/components/ConfirmDialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader, CardTitle, CardValue } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { useOlts } from '@/hooks/useOlts'
-import type { Causa, ItemOffline, ItemRecorrente, OfflineAtivos, Recorrentes } from '@/types/desconexoes'
+import { useOnuActions } from '@/hooks/useOnuActions'
+import type {
+  Causa,
+  IncidenteMassivo,
+  ItemMassiva,
+  ItemOffline,
+  ItemRecorrente,
+  Massivas,
+  OfflineAtivos,
+  Recorrentes,
+} from '@/types/desconexoes'
 
-type Aba = 'recorrentes' | 'offline'
+type Aba = 'recorrentes' | 'offline' | 'massivas'
 
 const CAUSAS: Record<Causa, { label: string; variant: 'warning' | 'destructive' | 'secondary' | 'outline' }> = {
   energia: { label: 'Energia / equipamento', variant: 'warning' },
@@ -38,6 +49,7 @@ function Abas({ valor, onChange }: { valor: Aba; onChange: (v: Aba) => void }) {
   const opcoes: { id: Aba; label: string }[] = [
     { id: 'recorrentes', label: 'Caem todo dia' },
     { id: 'offline', label: 'Ativos no IXC, offline' },
+    { id: 'massivas', label: 'Quedas em massa' },
   ]
   return (
     <div className="inline-flex rounded-md border border-border p-0.5" role="tablist">
@@ -122,7 +134,7 @@ function Resumo({ itens }: { itens: { rotulo: string; valor: number | string }[]
   )
 }
 
-function ClienteCelula({ i }: { i: ItemRecorrente | ItemOffline }) {
+function ClienteCelula({ i }: { i: ItemRecorrente | ItemOffline | ItemMassiva }) {
   return (
     <td className="px-3 py-2">
       <div className="font-medium text-foreground">{i.cliente_nome || '—'}</div>
@@ -134,7 +146,7 @@ function ClienteCelula({ i }: { i: ItemRecorrente | ItemOffline }) {
   )
 }
 
-function IxcCelula({ i }: { i: ItemRecorrente | ItemOffline }) {
+function IxcCelula({ i }: { i: ItemRecorrente | ItemOffline | ItemMassiva }) {
   return (
     <td className="px-3 py-2">
       <Badge variant={SITUACAO_VARIANT[i.situacao] ?? 'secondary'}>{i.situacao_rotulo}</Badge>
@@ -143,7 +155,7 @@ function IxcCelula({ i }: { i: ItemRecorrente | ItemOffline }) {
   )
 }
 
-function PonCelula({ i }: { i: ItemRecorrente | ItemOffline }) {
+function PonCelula({ i }: { i: ItemRecorrente | ItemOffline | ItemMassiva }) {
   return (
     <td className="px-3 py-2 font-data">
       {i.pon ? `${i.pon}/${i.position}` : '—'}
@@ -154,7 +166,8 @@ function PonCelula({ i }: { i: ItemRecorrente | ItemOffline }) {
 
 export function DesconexoesPage() {
   const [params, setParams] = useSearchParams()
-  const aba: Aba = params.get('aba') === 'offline' ? 'offline' : 'recorrentes'
+  const abaParam = params.get('aba')
+  const aba: Aba = abaParam === 'offline' || abaParam === 'massivas' ? abaParam : 'recorrentes'
   const oltId = params.get('olt') ?? ''
   const { data: olts } = useOlts()
 
@@ -171,7 +184,7 @@ export function DesconexoesPage() {
     <div>
       <PageHeader
         title="Desconexões"
-        description="Cruza o cadastro do IXC com o log da OLT (syslog e coletas de ONUs) para achar clientes que caem sempre e clientes ativos sem conexão."
+        description="Cruza o cadastro do IXC com o log da OLT (syslog e coletas de ONUs) para achar clientes que caem sempre, clientes ativos sem conexão e quedas em massa (ex.: falta de energia)."
         action={
           (olts?.length ?? 0) > 1 && (
             <SelectFilter
@@ -186,7 +199,9 @@ export function DesconexoesPage() {
       <div className="mb-4">
         <Abas valor={aba} onChange={(v) => atualizar({ aba: v === 'recorrentes' ? '' : v })} />
       </div>
-      {aba === 'recorrentes' ? <AbaRecorrentes oltId={oltId} /> : <AbaOffline oltId={oltId} />}
+      {aba === 'recorrentes' && <AbaRecorrentes oltId={oltId} />}
+      {aba === 'offline' && <AbaOffline oltId={oltId} />}
+      {aba === 'massivas' && <AbaMassivas oltId={oltId} />}
     </div>
   )
 }
@@ -479,6 +494,287 @@ function AbaOffline({ oltId }: { oltId: string }) {
           </tbody>
         </table>
       </div>
+    </div>
+  )
+}
+
+function duracao(min: number | null | undefined) {
+  if (min == null) return '—'
+  if (min < 60) return `${Math.round(min)} min`
+  if (min < 60 * 24) return `${(min / 60).toFixed(1)} h`
+  return `${(min / 60 / 24).toFixed(1)} d`
+}
+
+function IncidenteCard({ inc, ativo, onClick }: { inc: IncidenteMassivo; ativo: boolean; onClick: () => void }) {
+  const pctVoltou = inc.onus ? Math.round((inc.voltaram / inc.onus) * 100) : 0
+  return (
+    <button
+      onClick={onClick}
+      aria-pressed={ativo}
+      className={cn(
+        'flex min-w-60 flex-col gap-1.5 rounded-lg border p-3 text-left text-sm transition-colors',
+        ativo ? 'border-primary bg-primary/5' : 'border-border hover:bg-muted/50',
+      )}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-medium text-foreground">{dataHora(inc.inicio)}</span>
+        <Badge variant={CAUSAS[inc.causa].variant}>{inc.causa_rotulo}</Badge>
+      </div>
+      <div className="font-data text-xs text-muted-foreground">
+        {inc.onus} ONUs em {duracao(inc.duracao_queda_min)} · {inc.pons.length} PON{inc.pons.length === 1 ? '' : 's'}
+      </div>
+      <div className="h-1.5 overflow-hidden rounded-full bg-destructive/20" title={`${pctVoltou}% voltaram`}>
+        <div className="h-full bg-emerald-500" style={{ width: `${pctVoltou}%` }} />
+      </div>
+      <div className="flex justify-between text-xs">
+        <span className="text-emerald-600">{inc.voltaram} voltaram</span>
+        <span className={inc.pendentes ? 'font-medium text-destructive' : 'text-muted-foreground'}>
+          {inc.pendentes} fora do ar
+        </span>
+      </div>
+    </button>
+  )
+}
+
+function AbaMassivas({ oltId }: { oltId: string }) {
+  const [horas, setHoras] = useState('48')
+  const [minOnus, setMinOnus] = useState('20')
+  const [janela, setJanela] = useState('5')
+  const [selecionado, setSelecionado] = useState<string | null>(null)
+  const [soAtivos, setSoAtivos] = useState(false)
+  const [pon, setPon] = useState('')
+  const [busca, setBusca] = useState('')
+  // Reset enviado nesta sessão: só um aviso visual, a ONU continua na lista até o retorno aparecer no log.
+  const [reiniciadas, setReiniciadas] = useState<Set<string>>(new Set())
+
+  const { resetOnu } = useOnuActions()
+  const resetDialog = useConfirmDialog<ItemMassiva>()
+
+  const { data, isLoading, isFetching, isError } = useQuery({
+    queryKey: ['desconexoes-massivas', oltId, horas, minOnus, janela],
+    queryFn: async () =>
+      (
+        await api.get<Massivas>('/desconexoes/massivas/', {
+          params: { horas, min_onus: minOnus, janela_min: janela, ...(oltId ? { olt: oltId } : {}) },
+        })
+      ).data,
+    refetchInterval: 60_000,
+  })
+
+  const incidente = data?.incidentes.find((i) => i.id === selecionado) ?? data?.incidentes[0]
+
+  const itens = useMemo(() => {
+    const q = busca.trim().toLowerCase()
+    return (incidente?.itens ?? []).filter((i) => {
+      if (soAtivos && i.situacao !== 'ativo') return false
+      if (pon && i.pon !== pon) return false
+      return !q || textoBusca(i).includes(q)
+    })
+  }, [incidente, soAtivos, pon, busca])
+
+  const chave = (i: ItemMassiva) => `${i.olt_id}-${i.pon}-${i.position}`
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <NumeroSelect label="Últimas" value={horas} onChange={setHoras} opcoes={[6, 12, 24, 48, 72, 168]} sufixo="h" />
+        <NumeroSelect
+          label="Mínimo de"
+          value={minOnus}
+          onChange={setMinOnus}
+          opcoes={[10, 20, 50, 100, 200]}
+          sufixo="ONUs"
+        />
+        <NumeroSelect label="caindo em até" value={janela} onChange={setJanela} opcoes={[2, 5, 10, 15]} sufixo="min" />
+        {isFetching && <span className="text-xs text-muted-foreground">atualizando…</span>}
+      </div>
+
+      {data && (
+        <p className="text-xs text-muted-foreground">
+          Queda em massa = pelo menos {data.min_onus} ONUs diferentes caindo dentro de {data.janela_min} minutos
+          (pelo syslog da OLT). Falta de energia aparece como dying gasp em várias PONs; rompimento de fibra, como ONT
+          inativa concentrada em poucas PONs. Uma ONU conta como "voltou" quando o log registra o retorno ou uma
+          coleta a vê online depois da queda. A lista atualiza sozinha a cada minuto.
+        </p>
+      )}
+
+      {!data || data.incidentes.length === 0 ? (
+        <div className="rounded-lg border border-border px-3 py-6 text-center text-sm text-muted-foreground">
+          {isLoading
+            ? 'Carregando…'
+            : isError
+              ? 'Erro ao carregar a análise.'
+              : `Nenhuma queda em massa nas últimas ${horas} h com esses critérios.`}
+        </div>
+      ) : (
+        <>
+          <div className="flex gap-3 overflow-x-auto pb-1">
+            {data.incidentes.map((inc) => (
+              <IncidenteCard
+                key={inc.id}
+                inc={inc}
+                ativo={inc.id === incidente?.id}
+                onClick={() => {
+                  setSelecionado(inc.id)
+                  setPon('')
+                }}
+              />
+            ))}
+          </div>
+
+          {incidente && (
+            <>
+              <Resumo
+                itens={[
+                  { rotulo: 'ONUs que caíram juntas', valor: incidente.onus },
+                  { rotulo: 'Ainda fora do ar', valor: incidente.pendentes },
+                  { rotulo: 'Com dying gasp (energia)', valor: incidente.dying_gasp },
+                  { rotulo: 'Tempo mediano até voltar', valor: duracao(incidente.retorno_mediano_min) },
+                ]}
+              />
+
+              <details className="rounded-lg border border-border px-3 py-2 text-sm">
+                <summary className="cursor-pointer text-muted-foreground">
+                  PONs afetadas ({incidente.pons.length})
+                </summary>
+                <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1 font-data text-xs sm:grid-cols-3 lg:grid-cols-4">
+                  {incidente.pons.map((p) => (
+                    <div key={`${p.olt_id}-${p.pon}`} className="flex justify-between gap-2">
+                      <span>
+                        {p.pon}
+                        {p.olt_nome && <span className="text-muted-foreground"> · {p.olt_nome}</span>}
+                      </span>
+                      <span>
+                        {p.caidas}
+                        {p.total_na_pon > 0 && <span className="text-muted-foreground">/{p.total_na_pon}</span>}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </details>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <SelectFilter
+                  label="PON"
+                  value={pon}
+                  onChange={setPon}
+                  options={[...new Set(incidente.itens.map((i) => i.pon))].sort().map((p) => ({ label: p, value: p }))}
+                />
+                <label className="flex items-center gap-1.5 text-sm">
+                  <input type="checkbox" checked={soAtivos} onChange={(e) => setSoAtivos(e.target.checked)} />
+                  <span className="text-muted-foreground">Só clientes ativos no IXC</span>
+                </label>
+                <Input
+                  className="w-56"
+                  placeholder="Buscar cliente, login ou serial"
+                  value={busca}
+                  onChange={(e) => setBusca(e.target.value)}
+                />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={itens.length === 0}
+                  onClick={() =>
+                    baixarCsv(
+                      `queda-em-massa-${incidente.id}-pendentes.csv`,
+                      ['Cliente', 'Login', 'Serial', 'OLT', 'PON', 'IXC', 'Caiu em', 'Offline há (min)', 'Tipo', 'Endereço'],
+                      itens.map((i) => [
+                        i.cliente_nome, i.login, i.serial, i.olt_nome, `${i.pon}/${i.position}`, i.situacao_rotulo,
+                        dataHora(i.caiu_em), i.minutos_offline, i.causa_rotulo, i.endereco,
+                      ]),
+                    )
+                  }
+                >
+                  <Download className="size-4" /> CSV
+                </Button>
+              </div>
+
+              <div className="overflow-x-auto rounded-lg border border-border">
+                <table className="w-full text-sm">
+                  <thead className="bg-muted/50 text-left text-xs text-muted-foreground">
+                    <tr>
+                      <th className="px-3 py-2">Cliente</th>
+                      <th className="px-3 py-2">PON / pos.</th>
+                      <th className="px-3 py-2">IXC</th>
+                      <th className="px-3 py-2">Caiu em</th>
+                      <th className="px-3 py-2 text-right">Fora há</th>
+                      <th className="px-3 py-2">Tipo</th>
+                      <th className="px-3 py-2">Endereço</th>
+                      <th className="px-3 py-2" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {itens.length === 0 && (
+                      <tr>
+                        <td colSpan={8} className="px-3 py-6 text-center text-muted-foreground">
+                          {incidente.pendentes === 0
+                            ? 'Todas as ONUs dessa queda já voltaram.'
+                            : 'Nenhuma ONU com esses filtros.'}
+                        </td>
+                      </tr>
+                    )}
+                    {itens.map((i) => (
+                      <tr key={chave(i)} className="border-t border-border align-top">
+                        <ClienteCelula i={i} />
+                        <PonCelula i={i} />
+                        <IxcCelula i={i} />
+                        <td className="px-3 py-2 text-xs whitespace-nowrap">{dataHora(i.caiu_em)}</td>
+                        <td className="px-3 py-2 text-right font-data whitespace-nowrap">{duracao(i.minutos_offline)}</td>
+                        <td className="px-3 py-2">
+                          <Badge variant={CAUSAS[i.causa].variant}>{i.causa === 'energia' ? 'Dying gasp' : 'ONT inativa / LOS'}</Badge>
+                          {!i.cadastrada_na_olt && (
+                            <div className="mt-0.5 text-xs text-amber-600">não está mais na OLT</div>
+                          )}
+                        </td>
+                        <td className="max-w-xs px-3 py-2 text-xs text-muted-foreground">{i.endereco || '—'}</td>
+                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                          {reiniciadas.has(chave(i)) && <span className="mr-1 text-xs text-emerald-600">reset enviado</span>}
+                          <button
+                            onClick={() => resetDialog.open(i)}
+                            disabled={i.slot == null || i.port == null || !i.cadastrada_na_olt}
+                            className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-40"
+                            title="Reiniciar ONU"
+                          >
+                            <RotateCw className="size-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </>
+      )}
+
+      <ConfirmDialog
+        open={resetDialog.isOpen}
+        title="Reiniciar ONU?"
+        description={
+          resetDialog.target && (
+            <>
+              A ONU <span className="font-medium text-foreground">{resetDialog.target.serial}</span> (
+              {resetDialog.target.pon}/{resetDialog.target.position}) será reiniciada agora. ONU sem energia não
+              responde ao reset.
+            </>
+          )
+        }
+        confirmLabel="Reiniciar"
+        isLoading={resetOnu.isPending}
+        onCancel={resetDialog.close}
+        onConfirm={() => {
+          const alvo = resetDialog.target
+          if (!alvo || alvo.slot == null || alvo.port == null) return
+          resetOnu.mutate(
+            { slot: alvo.slot, port: alvo.port, position: alvo.position },
+            {
+              onSuccess: () => setReiniciadas((s) => new Set(s).add(chave(alvo))),
+              onSettled: resetDialog.close,
+            },
+          )
+        }}
+      />
     </div>
   )
 }
