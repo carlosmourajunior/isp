@@ -267,9 +267,9 @@ def coletar_task(concentrador_id):
     try:
         novos, lidos = coletar(concentrador, agora)
         concentrador.ultimo_resultado = f"OK: {novos} novos de {lidos} lidos"
-    except Exception as e:
-        logger.error(f"PPPoE: coleta do {concentrador.name} falhou: {e}")
-        concentrador.ultimo_resultado = f"Erro: {e}"[:255]
+    except Exception:
+        logger.exception(f"PPPoE: coleta do {concentrador.name} falhou")
+        concentrador.ultimo_resultado = "Erro interno na coleta. Verifique os logs do servidor."[:255]
     concentrador.ultima_coleta_em = agora
     concentrador.save(update_fields=['ultima_coleta_ate', 'ultima_coleta_em', 'ultimo_resultado'])
     return concentrador.ultimo_resultado
