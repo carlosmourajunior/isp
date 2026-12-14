@@ -570,6 +570,75 @@ class LtTravadaConfig(models.Model):
         return f"Detector de LT travada ({'ligado' if self.enabled else 'desligado'})"
 
 
+
+class TelegramBotConfig(models.Model):
+    """Comandos pelo Telegram (registro único, admin). Lido pelo container `telegram_bot`
+    (manage.py run_telegram_bot) a cada ciclo - mudar aqui vale sem deploy. Ver olt/telegram_bot.py."""
+
+    PERMISSAO = 'comandar_pelo_telegram'
+
+    enabled = models.BooleanField(
+        default=False, verbose_name="Bot de comandos ligado",
+        help_text="Desligado, o bot não responde nada e os alertas saem sem botões.",
+    )
+    comandos_olt = models.BooleanField(
+        default=False, verbose_name="Permitir comandos na OLT pelo Telegram",
+        help_text="Hoje só o teste de leitura da placa (show equipment slot). Desligado, o botão "
+                  "responde que está bloqueado.",
+    )
+    # Último update do Telegram já tratado - para não reprocessar depois de um restart.
+    ultimo_update_id = models.BigIntegerField(default=0)
+    heartbeat_at = models.DateTimeField(null=True, blank=True, verbose_name="Último sinal do bot")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Bot do Telegram"
+        verbose_name_plural = "Bot do Telegram"
+        permissions = [
+            ('comandar_pelo_telegram', 'Pode executar comandos pelo Telegram (precisa estar vinculado ao Telegram)'),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def load(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def bot_alive(self, now=None, tolerance_seconds=180):
+        from django.utils import timezone
+        if not self.heartbeat_at:
+            return False
+        now = now or timezone.now()
+        return (now - self.heartbeat_at).total_seconds() <= tolerance_seconds
+
+    def __str__(self):
+        return f"Bot do Telegram ({'ligado' if self.enabled else 'desligado'})"
+
+
+class TelegramUsuario(models.Model):
+    """Vínculo usuário do sistema <-> conta do Telegram. Só quem está vinculado E tem a
+    permissão 'olt.comandar_pelo_telegram' dada explicitamente (no usuário ou num grupo)
+    executa comandos - ser superuser não basta."""
+
+    user = models.OneToOneField('auth.User', on_delete=models.CASCADE, related_name='telegram',
+                                verbose_name="Usuário")
+    telegram_user_id = models.BigIntegerField(
+        unique=True, verbose_name="ID do Telegram",
+        help_text="Número que o bot responde no comando /meuid, no grupo.",
+    )
+    criado_em = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Usuário do Telegram"
+        verbose_name_plural = "Usuários do Telegram"
+
+    def __str__(self):
+        return f"{self.user.username} ({self.telegram_user_id})"
+
+
 class Cto(models.Model):
     """Caixa de atendimento (CTO). Base: cadastro do IXC (rad_caixa_ftth),
     enriquecido com o projeto da rede (KMZ): ramal, portas e splitter. Caixas

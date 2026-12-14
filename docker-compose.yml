@@ -200,6 +200,29 @@ services:
     networks:
       - app-network
 
+  # Bot de comandos do Telegram (long polling, só saída). Liga/desliga no admin.
+  telegram_bot:
+    image: ${WEB_IMAGE:-ghcr.io/carlosmourajunior/isp-web}:${IMAGE_TAG:-latest}
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+    command: python /code/manage.py run_telegram_bot
+    volumes:
+      - ./data/logs:/code/logs
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      - DJANGO_SETTINGS_MODULE=isp.settings
+    restart: unless-stopped
+    networks:
+      - app-network
+
 networks:
   app-network:
     driver: bridge
