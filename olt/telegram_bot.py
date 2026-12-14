@@ -48,6 +48,8 @@ AJUDA = (
     "Comandos:\n"
     "/meuid - mostra seu ID do Telegram (para vincular no admin)\n"
     "/verificar - roda agora o detector de LT travada\n"
+    "/teste [LT] [OLT] - manda um alerta SIMULADO de LT travada, com os botões, para testar o fluxo "
+    "(ex.: /teste 1 Borda)\n"
     "/ajuda - esta mensagem\n\n"
     "Nos alertas de LT travada: 🔄 verifica de novo, 🧪 testa a placa na OLT (só leitura, pede confirmação)."
 )
@@ -124,6 +126,29 @@ def texto_verificacao(agora=None):
     if not travadas:
         return f"✅ {hora}: nenhuma LT travada (janela de {config.janela_minutos} min)."
     return f"🕐 {hora}\n\n" + "\n\n".join(lt_travada.texto_alerta(t) for t in travadas)
+
+
+def alerta_simulado(args):
+    """'/teste [lt] [olt]' -> (texto, botoes) de um alerta igual ao real, marcado como simulação,
+    ou (mensagem de erro, None). OLT por id ou parte do nome; sem OLT, a primeira ativa."""
+    lt = args[0] if args else '1'
+    if not lt.isdigit():
+        return "Uso: /teste [LT] [OLT] - ex.: /teste 1 Borda", None
+    olts = Olt.objects.filter(is_active=True).order_by('id')
+    if len(args) > 1:
+        busca = ' '.join(args[1:])
+        olts = olts.filter(id=int(busca)) if busca.isdigit() else olts.filter(name__icontains=busca)
+    olt = olts.first()
+    if not olt:
+        return "OLT não encontrada. Use o id ou parte do nome (ex.: /teste 1 Borda).", None
+    texto = (
+        "🧪 SIMULAÇÃO - nenhuma placa travou de verdade.\n\n⚠️ " +
+        lt_travada.texto_alerta({
+            'olt_nome': olt.name, 'lt': lt, 'up': 85, 'cl': 0, 'minutos': 6,
+            'recuperadas': {'2' if lt != '2' else '1': (117, 117)},
+        })
+    )
+    return texto, [[('🔄 Verificar de novo', 'v'), (f'🧪 Testar LT{lt}', f't:{olt.id}:{lt}')]]
 
 
 def comando_teste_placa(lt):
@@ -247,6 +272,15 @@ def tratar_mensagem(msg, agora=None):
             return
         _audit('telegram_verificar', de, user)
         responder(chat_id, texto_verificacao(agora), reply_to)
+    elif comando == '/teste':
+        user = usuario_autorizado(de.get('id'))
+        if not user:
+            responder(chat_id, "Sem permissão para comandos.", reply_to)
+            return
+        simulado, botoes = alerta_simulado(texto.split()[1:])
+        if botoes:
+            _audit('telegram_teste_simulado', de, user)
+        responder(chat_id, simulado, reply_to, botoes=botoes)
 
 
 def tratar_callback(cb, agora=None):
