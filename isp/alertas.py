@@ -1,5 +1,5 @@
 """
-Alertas de segurança no Telegram.
+Alertas no Telegram (segurança e rede - ex.: LT travada, olt/lt_travada.py).
 
 Só envia se TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID estiverem no .env; sem eles, vira
 um log de warning e nada mais. O envio roda numa thread para não atrasar a request,
@@ -60,13 +60,14 @@ def contar(chave, janela):
         return 0
 
 
-def alertar(texto, chave=None, janela=3600):
-    """Manda `texto` ao Telegram. Com `chave`, no máximo um envio por `janela` segundos."""
+def alertar(texto, chave=None, janela=3600, icone='🛡️'):
+    """Manda `texto` ao Telegram. Com `chave`, no máximo um envio por `janela` segundos.
+    `icone` separa no chat os alertas de segurança (padrão) dos de rede."""
     logger.warning(f'ALERTA: {texto}')
     if not _configurado():
         return False
     if chave and not _primeira_vez(chave, janela):
         return False
     origem = os.getenv('ALERTA_ORIGEM') or os.getenv('DOMAIN') or socket.gethostname()
-    threading.Thread(target=_enviar, args=(f'🛡️ [{origem}] {texto}',), daemon=True).start()
+    threading.Thread(target=_enviar, args=(f'{icone} [{origem}] {texto}',), daemon=True).start()
     return True

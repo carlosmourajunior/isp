@@ -4,7 +4,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.contrib.admin import register
 from django.contrib import messages
-from olt.models import ONU, Olt, OltUsers, PlacaOnu, AllowedIP, OntEvent, OltSyslogMessage, OntSnapshot, SchedulerConfig, Cto, ClienteFibraIxc, CtoInferencia, Vistoria, VistoriaPorta, CorrecaoIxc
+from olt.models import ONU, Olt, OltUsers, PlacaOnu, AllowedIP, OntEvent, OltSyslogMessage, OntSnapshot, SchedulerConfig, LtTravadaConfig, Cto, ClienteFibraIxc, CtoInferencia, Vistoria, VistoriaPorta, CorrecaoIxc
 from olt.utils import olt_connector
 
 
@@ -177,6 +177,32 @@ class SchedulerConfigAdmin(admin.ModelAdmin):
         if obj.scheduler_alive():
             return f"Ativo (último sinal há {segundos}s)"
         return f"Sem sinal há {segundos // 60} min - o container 'scheduler' está rodando?"
+
+
+@register(LtTravadaConfig)
+class LtTravadaConfigAdmin(admin.ModelAdmin):
+    """Registro único: a lista redireciona direto para o formulário."""
+    fieldsets = (
+        (None, {'fields': ('enabled',)}),
+        ('Limites', {
+            'fields': ('janela_minutos', 'min_dg_olt', 'min_dg_lt', 'espera_minutos',
+                       'recuperacao_ok_pct', 'recuperacao_travada_pct'),
+            'description': "Ajuste com manage.py verificar_lt_travada --agora \"AAAA-MM-DD HH:MM-03\" "
+                           "contra uma queda de energia passada antes de mudar em produção.",
+        }),
+        ('Situação', {'fields': ('last_check_at', 'last_result', 'last_alert_at', 'last_alert_summary')}),
+    )
+    readonly_fields = ('last_check_at', 'last_result', 'last_alert_at', 'last_alert_summary')
+
+    def changelist_view(self, request, extra_context=None):
+        obj = LtTravadaConfig.load()
+        return redirect(reverse('admin:olt_lttravadaconfig_change', args=[obj.pk]))
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @register(Cto)

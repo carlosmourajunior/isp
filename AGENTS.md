@@ -51,6 +51,12 @@ slots, alertas de sinal, disparo de sincronizações (RQ background jobs) e cada
   padrão e ser combinada com o usuário antes.
 - **Syslog das OLTs**: container `syslog_collector` (`manage.py run_syslog_collector`), UDP
   5140 — grava `OltSyslogMessage` e `OntEvent` (base da inferência de ocupação de CTO).
+- **Detector de LT travada**: [olt/lt_travada.py](olt/lt_travada.py), roda a cada minuto no
+  mesmo container `scheduler`. Depois de queda de energia (dying gasp em massa), avisa no
+  Telegram (`isp/alertas.py`) a LT que não recuperou as ONUs enquanto outra LT da mesma OLT
+  já voltou. Só lê o Postgres. Liga/desliga e limites no admin ("Detector de LT travada",
+  model `LtTravadaConfig`), desligado por padrão. Calibrar com
+  `manage.py verificar_lt_travada --agora "AAAA-MM-DD HH:MM-03"` (não envia nada).
 - **SSH para OLT**: `netmiko` (device_type `alcatel_aos`, definido por OLT cadastrada).
 - **Frontend**: React 19 + Vite + TypeScript, TanStack Query + TanStack Table, Tailwind 4,
   React Router 7, axios com interceptor de refresh de JWT.
