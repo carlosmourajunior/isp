@@ -59,7 +59,7 @@ slots, alertas de sinal, disparo de sincronizações (RQ background jobs) e cada
   `manage.py verificar_lt_travada --agora "AAAA-MM-DD HH:MM-03"` (não envia nada).
 - **Bot de comandos do Telegram**: container `telegram_bot` (`manage.py run_telegram_bot`,
   [olt/telegram_bot.py](olt/telegram_bot.py)), long polling (só saída, sem webhook). Trata os
-  botões dos alertas (🔄 verificar de novo, 🧪 testar a placa) e `/meuid`, `/verificar`,
+  botões dos alertas (🔄 verificar de novo, 🧪 testar a placa) e `/meuid`, `/verificar`, `/teste` (alerta simulado com os botões, para testar o fluxo),
   `/ajuda`. Só atende o chat do `TELEGRAM_CHAT_ID` e só obedece quem está vinculado em
   `TelegramUsuario` **e** tem a permissão `olt.comandar_pelo_telegram` dada explicitamente
   (superuser sem ela não passa). Ação na OLT sempre pede confirmação (uso único, 5 min, só

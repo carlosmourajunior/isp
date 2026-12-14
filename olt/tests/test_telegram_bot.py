@@ -221,3 +221,51 @@ class TelegramBotTests(TestCase):
         config.enabled = False
         config.save()
         self.assertIsNone(telegram_bot.botoes_alerta_lt(self.olt.id, '1'))
+
+
+@override_settings(CACHES=CACHES_TESTE)
+@mock.patch.dict('os.environ', ENV)
+class TesteSimuladoTests(TestCase):
+    """/teste: alerta simulado com os mesmos botões do real."""
+
+    def setUp(self):
+        caches['throttle'].clear()
+        self.borda = Olt.objects.create(name='OLT Borda da Mata', host='10.0.0.1', username='u', password='p')
+        self.ouro = Olt.objects.create(name='OLT Ouro Fino', host='10.0.0.2', username='u', password='p')
+        carlos = User.objects.create_user('carlos', password='x')
+        carlos.user_permissions.add(_permissao())
+        TelegramUsuario.objects.create(user=carlos, telegram_user_id=CARLOS_TG)
+        api = mock.patch.object(telegram_bot, 'api', return_value={})
+        self.api = api.start()
+        self.addCleanup(api.stop)
+
+    def _enviar(self, texto, de=CARLOS_TG):
+        telegram_bot.tratar_update({'update_id': 1, 'message': {
+            'message_id': 5, 'text': texto, 'chat': {'id': CHAT}, 'from': {'id': de},
+            'date': int(timezone.now().timestamp()),
+        }})
+        return self.api.call_args.kwargs
+
+    def test_padrao_lt1_na_primeira_olt(self):
+        enviado = self._enviar('/teste')
+        self.assertIn('SIMULAÇÃO', enviado['text'])
+        self.assertIn('OLT Borda da Mata: LT1', enviado['text'])
+        botoes = enviado['reply_markup']['inline_keyboard'][0]
+        self.assertEqual([b['callback_data'] for b in botoes], ['v', f't:{self.borda.id}:1'])
+
+    def test_escolhe_lt_e_olt_pelo_nome(self):
+        enviado = self._enviar('/teste@via01bot 2 ouro')
+        self.assertIn('OLT Ouro Fino: LT2', enviado['text'])
+        self.assertEqual(enviado['reply_markup']['inline_keyboard'][0][1]['callback_data'], f't:{self.ouro.id}:2')
+
+    def test_olt_inexistente(self):
+        enviado = self._enviar('/teste 1 Inconfidentes')
+        self.assertIn('OLT não encontrada', enviado['text'])
+        self.assertNotIn('reply_markup', enviado)
+
+    def test_lt_invalida(self):
+        self.assertIn('Uso:', self._enviar('/teste abc')['text'])
+
+    def test_exige_permissao(self):
+        enviado = self._enviar('/teste', de=OUTRO_TG)
+        self.assertIn('Sem permissão', enviado['text'])
