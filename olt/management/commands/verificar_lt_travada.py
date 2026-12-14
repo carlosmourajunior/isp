@@ -12,7 +12,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from olt.lt_travada import avaliar, contar_por_lt, texto_alerta
+from olt.lt_travada import TZ, avaliar, contar_por_lt, texto_alerta
 from olt.models import LtTravadaConfig, Olt
 
 
@@ -33,7 +33,7 @@ class Command(BaseCommand):
 
         config = LtTravadaConfig.load()
         self.stdout.write(f"Detector {'ligado' if config.enabled else 'desligado'} no admin - "
-                          f"janela {config.janela_minutos} min até {timezone.localtime(agora):%d/%m %H:%M}")
+                          f"janela {config.janela_minutos} min até {agora.astimezone(TZ):%d/%m %H:%M}")
 
         inicio = agora - timedelta(minutes=config.janela_minutos)
         nomes = dict(Olt.objects.values_list('id', 'name'))

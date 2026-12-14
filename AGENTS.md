@@ -57,10 +57,20 @@ slots, alertas de sinal, disparo de sincronizações (RQ background jobs) e cada
   já voltou. Só lê o Postgres. Liga/desliga e limites no admin ("Detector de LT travada",
   model `LtTravadaConfig`), desligado por padrão. Calibrar com
   `manage.py verificar_lt_travada --agora "AAAA-MM-DD HH:MM-03"` (não envia nada).
+- **Bot de comandos do Telegram**: container `telegram_bot` (`manage.py run_telegram_bot`,
+  [olt/telegram_bot.py](olt/telegram_bot.py)), long polling (só saída, sem webhook). Trata os
+  botões dos alertas (🔄 verificar de novo, 🧪 testar a placa) e `/meuid`, `/verificar`,
+  `/ajuda`. Só atende o chat do `TELEGRAM_CHAT_ID` e só obedece quem está vinculado em
+  `TelegramUsuario` **e** tem a permissão `olt.comandar_pelo_telegram` dada explicitamente
+  (superuser sem ela não passa). Ação na OLT sempre pede confirmação (uso único, 5 min, só
+  quem pediu), vai pela fila RQ e grava `AUDIT:` em `logs/user_activity.log`. Dois
+  interruptores no admin ("Bot do Telegram"), ambos desligados por padrão: o bot e os
+  comandos na OLT. Hoje a única ação na OLT é de leitura (`show equipment slot lt:1/1/<lt>`);
+  o reset da placa entra no mesmo fluxo depois de combinado com o usuário.
 - **SSH para OLT**: `netmiko` (device_type `alcatel_aos`, definido por OLT cadastrada).
 - **Frontend**: React 19 + Vite + TypeScript, TanStack Query + TanStack Table, Tailwind 4,
   React Router 7, axios com interceptor de refresh de JWT.
-- **Infra**: Docker Compose (`db`, `redis`, `web`, `rq_worker`, `syslog_collector`, `scheduler`, `frontend`),
+- **Infra**: Docker Compose (`db`, `redis`, `web`, `rq_worker`, `syslog_collector`, `scheduler`, `telegram_bot`, `frontend`),
   gunicorn servindo o Django, Nginx servindo o build estático do React.
 
 ## Como subir o projeto

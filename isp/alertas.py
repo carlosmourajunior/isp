@@ -24,12 +24,20 @@ def _configurado():
     return bool(os.getenv('TELEGRAM_BOT_TOKEN') and os.getenv('TELEGRAM_CHAT_ID'))
 
 
-def _enviar(texto):
+def teclado(botoes):
+    """[[('texto', 'callback_data'), ...], ...] -> reply_markup do Telegram (botões inline)."""
+    return {'inline_keyboard': [[{'text': t, 'callback_data': d} for t, d in linha] for linha in botoes]}
+
+
+def _enviar(texto, botoes=None):
     token = os.getenv('TELEGRAM_BOT_TOKEN')
+    corpo = {'chat_id': os.getenv('TELEGRAM_CHAT_ID'), 'text': texto, 'disable_web_page_preview': True}
+    if botoes:
+        corpo['reply_markup'] = teclado(botoes)
     try:
         r = requests.post(
             f'https://api.telegram.org/bot{token}/sendMessage',
-            json={'chat_id': os.getenv('TELEGRAM_CHAT_ID'), 'text': texto, 'disable_web_page_preview': True},
+            json=corpo,
             timeout=10,
         )
         if r.status_code != 200:
@@ -60,14 +68,15 @@ def contar(chave, janela):
         return 0
 
 
-def alertar(texto, chave=None, janela=3600, icone='🛡️'):
+def alertar(texto, chave=None, janela=3600, icone='🛡️', botoes=None):
     """Manda `texto` ao Telegram. Com `chave`, no máximo um envio por `janela` segundos.
-    `icone` separa no chat os alertas de segurança (padrão) dos de rede."""
+    `icone` separa no chat os alertas de segurança (padrão) dos de rede. `botoes`: ver teclado();
+    quem trata o clique é o bot de comandos (olt/telegram_bot.py)."""
     logger.warning(f'ALERTA: {texto}')
     if not _configurado():
         return False
     if chave and not _primeira_vez(chave, janela):
         return False
     origem = os.getenv('ALERTA_ORIGEM') or os.getenv('DOMAIN') or socket.gethostname()
-    threading.Thread(target=_enviar, args=(f'{icone} [{origem}] {texto}',), daemon=True).start()
+    threading.Thread(target=_enviar, args=(f'{icone} [{origem}] {texto}', botoes), daemon=True).start()
     return True

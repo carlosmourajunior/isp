@@ -4,7 +4,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.contrib.admin import register
 from django.contrib import messages
-from olt.models import ONU, Olt, OltUsers, PlacaOnu, AllowedIP, OntEvent, OltSyslogMessage, OntSnapshot, SchedulerConfig, LtTravadaConfig, Cto, ClienteFibraIxc, CtoInferencia, Vistoria, VistoriaPorta, CorrecaoIxc
+from olt.models import ONU, Olt, OltUsers, PlacaOnu, AllowedIP, OntEvent, OltSyslogMessage, OntSnapshot, SchedulerConfig, LtTravadaConfig, TelegramBotConfig, TelegramUsuario, Cto, ClienteFibraIxc, CtoInferencia, Vistoria, VistoriaPorta, CorrecaoIxc
 from olt.utils import olt_connector
 
 
@@ -203,6 +203,44 @@ class LtTravadaConfigAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@register(TelegramBotConfig)
+class TelegramBotConfigAdmin(admin.ModelAdmin):
+    """Registro único: a lista redireciona direto para o formulário."""
+    fields = ('enabled', 'comandos_olt', 'processo_bot')
+    readonly_fields = ('processo_bot',)
+
+    def changelist_view(self, request, extra_context=None):
+        obj = TelegramBotConfig.load()
+        return redirect(reverse('admin:olt_telegrambotconfig_change', args=[obj.pk]))
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    @admin.display(description="Processo do bot")
+    def processo_bot(self, obj):
+        if not obj.heartbeat_at:
+            return "Sem sinal - o container 'telegram_bot' está rodando?"
+        segundos = int((timezone.now() - obj.heartbeat_at).total_seconds())
+        if obj.bot_alive():
+            return f"Ativo (último sinal há {segundos}s)"
+        return f"Sem sinal há {segundos // 60} min - o container 'telegram_bot' está rodando?"
+
+
+@register(TelegramUsuario)
+class TelegramUsuarioAdmin(admin.ModelAdmin):
+    list_display = ('user', 'telegram_user_id', 'pode_comandar', 'criado_em')
+    search_fields = ('user__username', 'telegram_user_id')
+    autocomplete_fields = ('user',)
+
+    @admin.display(description="Pode comandar", boolean=True)
+    def pode_comandar(self, obj):
+        from olt.telegram_bot import usuario_autorizado
+        return usuario_autorizado(obj.telegram_user_id) is not None
 
 
 @register(Cto)

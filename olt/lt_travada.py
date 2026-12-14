@@ -20,6 +20,7 @@ enviar nada: manage.py verificar_lt_travada --agora "2026-12-13 08:03-03".
 import logging
 from collections import defaultdict
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 from django.utils import timezone
 
@@ -28,6 +29,8 @@ from isp.alertas import alertar
 from .models import LtTravadaConfig, Olt, OntEvent
 
 logger = logging.getLogger(__name__)
+
+TZ = ZoneInfo('America/Sao_Paulo')
 
 # Um alerta por LT por hora: a queda costuma durar vários minutos e o detector roda a cada minuto.
 ALERTA_JANELA_S = 3600
@@ -109,6 +112,12 @@ def texto_alerta(t):
     )
 
 
+def botoes_alerta_lt(olt_id, lt):
+    # Import tardio: telegram_bot importa este módulo.
+    from .telegram_bot import botoes_alerta_lt as botoes
+    return botoes(olt_id, lt)
+
+
 def tick(agora=None):
     """Uma verificação (chamada a cada minuto pelo scheduler).
     Devolve 'disabled', 'ok' ou 'alerta'."""
@@ -121,17 +130,18 @@ def tick(agora=None):
     config.last_check_at = agora
     campos = ['last_check_at', 'last_result']
     if not travadas:
-        config.last_result = f"Nenhuma LT travada - verificado {timezone.localtime(agora):%d/%m %H:%M}"
+        config.last_result = f"Nenhuma LT travada - verificado {agora.astimezone(TZ):%d/%m %H:%M}"
         config.save(update_fields=campos)
         return 'ok'
 
     enviados = []
     for t in travadas:
         texto = texto_alerta(t)
-        if alertar(texto, chave=f"lt_travada:{t['olt_id']}:{t['lt']}", janela=ALERTA_JANELA_S, icone='⚠️'):
+        if alertar(texto, chave=f"lt_travada:{t['olt_id']}:{t['lt']}", janela=ALERTA_JANELA_S, icone='⚠️',
+                   botoes=botoes_alerta_lt(t['olt_id'], t['lt'])):
             enviados.append(texto)
     descricao = ', '.join(f"{t['olt_nome']} LT{t['lt']}" for t in travadas)
-    config.last_result = f"LT travada: {descricao} - verificado {timezone.localtime(agora):%d/%m %H:%M}"[:255]
+    config.last_result = f"LT travada: {descricao} - verificado {agora.astimezone(TZ):%d/%m %H:%M}"[:255]
     if enviados:
         config.last_alert_at = agora
         config.last_alert_summary = '\n\n'.join(enviados)
