@@ -93,6 +93,7 @@ urlpatterns = [
     # Desconexões: clientes que caem todo dia e ativos no IXC offline (olt/desconexoes_views.py)
     path('desconexoes/recorrentes/', desconexoes_views.desconexoes_recorrentes, name='desconexoes_recorrentes'),
     path('desconexoes/offline-ativos/', desconexoes_views.desconexoes_offline_ativos, name='desconexoes_offline_ativos'),
+    path('desconexoes/massivas/', desconexoes_views.desconexoes_massivas, name='desconexoes_massivas'),
 
     # Vistoria de CTO em campo (olt/vistoria_views.py)
     path('vistorias/', vistoria_views.vistoria_list, name='vistoria_list'),
