@@ -514,6 +514,62 @@ class SchedulerConfig(models.Model):
         return f"Atualização automática ({estado})"
 
 
+class LtTravadaConfig(models.Model):
+    """Detector de placa (LT) travada depois de queda de energia (registro único, admin).
+
+    Avaliado a cada minuto pelo container `scheduler`, só lendo o Postgres (OntEvent do
+    syslog) - nunca abre SSH. Mudar aqui vale sem deploy nem restart. Ver olt/lt_travada.py.
+    """
+
+    enabled = models.BooleanField(default=False, verbose_name="Detector ligado")
+    janela_minutos = models.PositiveIntegerField(
+        default=20, validators=[MinValueValidator(5), MaxValueValidator(120)], verbose_name="Janela (minutos)",
+        help_text="Quanto do syslog recente é analisado a cada verificação.",
+    )
+    min_dg_olt = models.PositiveIntegerField(
+        default=50, validators=[MinValueValidator(1)], verbose_name="Dying gasps na OLT para considerar queda de energia",
+    )
+    min_dg_lt = models.PositiveIntegerField(
+        default=20, validators=[MinValueValidator(1)], verbose_name="Dying gasps mínimos numa LT para avaliá-la",
+        help_text="LTs com menos quedas que isso são ignoradas (poucos clientes afetados).",
+    )
+    espera_minutos = models.PositiveIntegerField(
+        default=4, validators=[MinValueValidator(1)], verbose_name="Espera antes de julgar (minutos)",
+        help_text="Tempo depois do primeiro dying gasp da LT antes de considerá-la travada.",
+    )
+    recuperacao_ok_pct = models.PositiveIntegerField(
+        default=50, validators=[MinValueValidator(1), MaxValueValidator(100)],
+        verbose_name="Recuperação de uma LT saudável (%)",
+        help_text="Uma LT que já limpou essa fração dos dying gasps indica que a energia voltou.",
+    )
+    recuperacao_travada_pct = models.PositiveIntegerField(
+        default=20, validators=[MinValueValidator(0), MaxValueValidator(100)],
+        verbose_name="Recuperação máxima de uma LT travada (%)",
+        help_text="Abaixo disso, com outra LT da mesma OLT já recuperada, a LT é considerada travada.",
+    )
+    last_check_at = models.DateTimeField(null=True, blank=True, verbose_name="Última verificação")
+    last_result = models.CharField(max_length=255, blank=True, default='', verbose_name="Resultado da última verificação")
+    last_alert_at = models.DateTimeField(null=True, blank=True, verbose_name="Último alerta")
+    last_alert_summary = models.TextField(blank=True, default='', verbose_name="Último alerta enviado")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Detector de LT travada"
+        verbose_name_plural = "Detector de LT travada"
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def load(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def __str__(self):
+        return f"Detector de LT travada ({'ligado' if self.enabled else 'desligado'})"
+
+
 class Cto(models.Model):
     """Caixa de atendimento (CTO). Base: cadastro do IXC (rad_caixa_ftth),
     enriquecido com o projeto da rede (KMZ): ramal, portas e splitter. Caixas
