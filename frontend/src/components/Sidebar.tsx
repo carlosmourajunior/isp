@@ -13,6 +13,7 @@ import {
   MapPin,
   ClipboardCheck,
   WifiOff,
+  ScrollText,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -52,6 +53,7 @@ const navGroups: NavGroup[] = [
     label: 'Rede',
     items: [
       { to: '/olts', label: 'OLTs', icon: Server },
+      { to: '/pppoe', label: 'Log PPPoE', icon: ScrollText },
       { to: '/portas', label: 'Ocupação de Portas', icon: Network },
       { to: '/temperature-alerts', label: 'Alertas de Temperatura', icon: Thermometer },
     ],

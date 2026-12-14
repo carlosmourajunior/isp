@@ -5,7 +5,8 @@ A cada minuto relê a configuração do admin (Atualização automática) e, se
 estiver ligada e o intervalo tiver passado, enfileira a atualização
 completa de todas as OLTs ativas. Ver olt/auto_update.py. Uma vez por dia
 também apaga dados antigos (olt/retencao.py). A cada minuto também roda o
-detector de LT travada (olt/lt_travada.py), ligado/desligado à parte no admin.
+detector de LT travada (olt/lt_travada.py) e enfileira a coleta PPPoE do
+NE8000 (olt/pppoe.py), cada um ligado/desligado à parte no admin.
 """
 import logging
 import signal
@@ -14,7 +15,7 @@ import time
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections
 
-from olt import lt_travada
+from olt import lt_travada, pppoe
 from olt.auto_update import tick
 from olt.retencao import limpar_dados_antigos
 
@@ -67,6 +68,11 @@ class Command(BaseCommand):
                 last_lt_result = lt_result
             except Exception as e:
                 logger.error(f"Scheduler: falha no detector de LT travada: {e}")
+            # Coleta PPPoE do NE8000: só enfileira (o SSH roda no rq_worker).
+            try:
+                pppoe.tick()
+            except Exception as e:
+                logger.error(f"Scheduler: falha ao enfileirar a coleta PPPoE: {e}")
 
             # Dorme até a próxima verificação, mas sai rápido num SIGTERM (deploy).
             for _ in range(TICK_SECONDS):

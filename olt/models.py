@@ -639,6 +639,79 @@ class TelegramUsuario(models.Model):
         return f"{self.user.username} ({self.telegram_user_id})"
 
 
+
+class Concentrador(models.Model):
+    """Concentrador PPPoE (BRAS) - hoje Huawei NE8000. O sistema só LÊ por SSH os registros de
+    desconexão e de falha de login (display aaa offline-record / online-fail-record) a cada
+    minuto, quando a coleta está ligada. Ver olt/pppoe.py."""
+
+    name = models.CharField(max_length=100, unique=True, verbose_name="Nome")
+    device_type = models.CharField(max_length=50, default='huawei_vrpv8', verbose_name="Device type (netmiko)")
+    host = models.CharField(max_length=255, verbose_name="Host/IP")
+    username = models.CharField(max_length=100, verbose_name="Usuário SSH",
+                                help_text="De preferência um usuário só de leitura (comandos display).")
+    password = EncryptedCharField(max_length=500, verbose_name="Senha SSH")
+    ssh_port = models.IntegerField(default=22, verbose_name="Porta SSH")
+    fuso_horario = models.CharField(
+        max_length=50, default='UTC', verbose_name="Fuso do relógio do equipamento",
+        help_text="O NE8000 registra os horários nesse fuso (o da VIA01 está em UTC).",
+    )
+    coleta_ativa = models.BooleanField(default=False, verbose_name="Coleta ligada")
+    ultima_coleta_ate = models.DateTimeField(null=True, blank=True, verbose_name="Coletado até")
+    ultima_coleta_em = models.DateTimeField(null=True, blank=True, verbose_name="Última coleta")
+    ultimo_resultado = models.CharField(max_length=255, blank=True, default='', verbose_name="Resultado da última coleta")
+    ultimo_job_id = models.CharField(max_length=100, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Concentrador PPPoE"
+        verbose_name_plural = "Concentradores PPPoE"
+        ordering = ['name']
+
+    def __str__(self):
+        return self.name
+
+
+class PppoeEvento(models.Model):
+    """Uma desconexão ou falha de login PPPoE lida do concentrador."""
+
+    TIPO_DESCONEXAO = 'desconexao'
+    TIPO_FALHA = 'falha'
+    TIPO_CHOICES = [(TIPO_DESCONEXAO, 'Desconexão'), (TIPO_FALHA, 'Falha de login')]
+
+    concentrador = models.ForeignKey(Concentrador, on_delete=models.CASCADE, related_name='eventos')
+    tipo = models.CharField(max_length=12, choices=TIPO_CHOICES)
+    username = models.CharField(max_length=100, db_index=True)
+    dominio = models.CharField(max_length=50, blank=True, default='')
+    mac = models.CharField(max_length=20, blank=True, default='', db_index=True)
+    interface = models.CharField(max_length=60, blank=True, default='')
+    vlan = models.CharField(max_length=20, blank=True, default='')
+    ip = models.CharField(max_length=45, blank=True, default='', db_index=True)
+    ipv6_prefixo = models.CharField(max_length=60, blank=True, default='')
+    ipv6_pd = models.CharField(max_length=60, blank=True, default='')
+    login_em = models.DateTimeField(null=True, blank=True)
+    # Desconexão: hora da queda. Falha: hora da tentativa (o NE8000 só registra o login).
+    ocorrido_em = models.DateTimeField(db_index=True)
+    motivo = models.CharField(max_length=255, blank=True, default='', verbose_name="Motivo (texto do NE8000)")
+    categoria = models.CharField(max_length=30, db_index=True)
+    coletado_em = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Evento PPPoE"
+        verbose_name_plural = "Eventos PPPoE"
+        ordering = ['-ocorrido_em']
+        constraints = [
+            # A coleta busca janelas que se sobrepõem: o mesmo registro chega mais de uma vez.
+            models.UniqueConstraint(fields=['concentrador', 'tipo', 'username', 'mac', 'login_em', 'ocorrido_em'],
+                                    name='pppoe_evento_unico'),
+        ]
+        indexes = [models.Index(fields=['username', 'ocorrido_em'])]
+
+    def __str__(self):
+        return f"{self.username} {self.tipo} {self.ocorrido_em:%d/%m %H:%M}"
+
+
 class Cto(models.Model):
     """Caixa de atendimento (CTO). Base: cadastro do IXC (rad_caixa_ftth),
     enriquecido com o projeto da rede (KMZ): ramal, portas e splitter. Caixas

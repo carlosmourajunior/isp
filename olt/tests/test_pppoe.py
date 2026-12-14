@@ -1,0 +1,261 @@
+"""
+Log PPPoE do NE8000 (olt/pppoe.py + olt/pppoe_views.py). As saídas abaixo são do NE8000 real
+da VIA01 (Borda da Mata), 14/12/2026. O SSH é simulado.
+"""
+from datetime import datetime, timedelta, timezone as dt_tz
+from unittest import mock
+from zoneinfo import ZoneInfo
+
+from django.contrib.auth.models import User
+from django.test import TestCase
+from django.urls import reverse
+from rest_framework.test import APITestCase
+
+from olt import pppoe
+from olt.models import ClienteFibraIxc, Concentrador, PppoeEvento
+
+UTC = dt_tz.utc
+
+OFFLINE = """<PPPE_HW_VIA01_BDM>display aaa offline-record time 20:40:00 21:40:00 nop
+  --------------------------------------------
+  User name          : brazcandido
+  Domain name        : via01
+  User MAC           : 74fe-ceff-5f7b
+  User access type   : PPPoE
+  User access interface: Eth-Trunk1.2013
+  User access PeVlan/CeVlan    : 2013/-
+  User IP address    : 10.66.1.58
+  User ID            : 11274
+  User authen state  : Authened
+  User acct state    : AcctStopWait
+  User author state  : AuthorIdle
+  User login time    : 2026-12-14 20:47:22
+  User offline time  : 2026-12-14 20:50:23
+  User offline reason: Receive LCP terminate request from user after IPCP negotiation.
+  --------------------------------------------
+  User name          : cristhianosilva
+  Domain name        : via01
+  User MAC           : e01f-ed0d-a4f2
+  User access type   : PPPoE
+  User access interface: Eth-Trunk1.209
+  User access PeVlan/CeVlan    : 209/-
+  User IP address    : 100.85.9.36
+  User IPv6 NDRA Prefix: 2804:80D4:1::/64
+  User IPv6 PD Prefix: 2804:80D4:82:2200::/56
+  User ID            : 11275
+  User authen state  : Authened
+  User acct state    : AcctStopWait
+  User author state  : AuthorIdle
+  User login time    : 2026-12-14 20:48:02
+  User offline time  : 2026-12-14 20:50:23
+  User offline reason: PPP with echo fail
+  --------------------------------------------
+<PPPE_HW_VIA01_BDM>"""
+
+FALHA = """  -------------------------------------------------------------------
+  User name          : simoneferreira
+  Domain name        : via01
+  User MAC           : 9800-74d4-d0fe
+  Stack type flag    : IPv6(NA)
+  User access type   : PPPoE
+  User interface     : Eth-Trunk1.200
+  User access PeVlan/CeVlan    : 200/-
+  User IP address    : 100.85.5.227
+  User IPv6 NDRA Prefix: 2804:80D4:1::/64
+  User ID            : 5125
+  User authen state  : Authened
+  User acct state    : Accting
+  User author state  : AuthorIdle
+  User login time    : 2026-12-14 20:49:50
+  Online fail reason : IPv6 user managed flag error
+  -------------------------------------------------------------------
+<PPPE_HW_VIA01_BDM>"""
+
+COM_PERGUNTA = """  --------------------------------------------
+  User name          : brazcandido
+  User MAC           : 74fe-ceff-5f7b
+  User login time    : 2026-12-14 20:47:22
+  User offline time  : 2026-12-14 20:50:23
+  User offline reason: Receive LCP terminate request from user after IPCP negotiation.
+  --------------------------------------------
+  Are you sure to display some information? [Y/N]:"""
+
+
+class ParserTests(TestCase):
+
+    def test_desconexoes(self):
+        r = pppoe.parse_registros(OFFLINE)
+        self.assertEqual([x['username'] for x in r], ['brazcandido', 'cristhianosilva'])
+        self.assertEqual(r[0]['interface'], 'Eth-Trunk1.2013')
+        self.assertEqual(r[0]['vlan'], '2013/-')
+        self.assertEqual(r[1]['ipv6_pd'], '2804:80D4:82:2200::/56')
+        self.assertEqual(r[1]['offline_em'], '2026-12-14 20:50:23')
+        self.assertEqual(r[1]['motivo'], 'PPP with echo fail')
+
+    def test_falha_de_login(self):
+        r = pppoe.parse_registros(FALHA)
+        self.assertEqual(len(r), 1)
+        self.assertEqual((r[0]['interface'], r[0]['motivo']), ('Eth-Trunk1.200', 'IPv6 user managed flag error'))
+
+    def test_saida_vazia(self):
+        self.assertEqual(pppoe.parse_registros('<PPPE_HW_VIA01_BDM>'), [])
+
+    def test_classificacao_dos_motivos_reais(self):
+        self.assertEqual(pppoe.classificar('Receive LCP terminate request from user after IPCP negotiation.'),
+                         'cliente_encerrou')
+        self.assertEqual(pppoe.classificar('PPP with echo fail'), 'perda_link')
+        self.assertEqual(pppoe.classificar('IPv6 user managed flag error'), 'ipv6')
+        self.assertEqual(pppoe.classificar('motivo novo qualquer'), 'outro')
+
+    def test_janelas_quebram_na_meia_noite(self):
+        utc = ZoneInfo('UTC')
+        self.assertEqual(
+            pppoe.janelas(datetime(2026, 12, 14, 23, 58, tzinfo=utc), datetime(2026, 12, 15, 0, 1, tzinfo=utc), utc),
+            [('23:58:00', '23:59:59'), ('00:00:00', '00:01:00')],
+        )
+        self.assertEqual(
+            pppoe.janelas(datetime(2026, 12, 14, 20, 40, tzinfo=utc), datetime(2026, 12, 14, 20, 41, tzinfo=utc), utc),
+            [('20:40:00', '20:41:00')],
+        )
+
+
+class ConexaoFalsa:
+    """Responde aos comandos como o NE8000: offline/falha conforme o comando."""
+
+    def __init__(self, offline=OFFLINE, falha=FALHA, aceita_nop=True):
+        self.offline, self.falha, self.aceita_nop = offline, falha, aceita_nop
+        self.comandos = []
+        self.perguntou = False
+
+    def send_command(self, comando, **kwargs):
+        self.comandos.append(comando)
+        if comando == 'y':
+            return OFFLINE.split('  --------------------------------------------\n  User name          : cristhianosilva')[0]
+        if comando.endswith(' nop') and not self.aceita_nop:
+            return "                     ^\nError: Too many parameters found at '^' position."
+        if 'offline-record' in comando:
+            if not self.aceita_nop and not self.perguntou:
+                self.perguntou = True
+                return COM_PERGUNTA
+            return self.offline
+        return self.falha
+
+    def disconnect(self):
+        pass
+
+
+class ColetaTests(TestCase):
+
+    def setUp(self):
+        self.c = Concentrador.objects.create(name='NE8000 Borda', host='10.0.0.9', username='leitura', password='x')
+        self.agora = datetime(2026, 12, 14, 20, 52, tzinfo=UTC)
+
+    def test_primeira_coleta_grava_e_classifica(self):
+        conexao = ConexaoFalsa()
+        novos, lidos = pppoe.coletar(self.c, self.agora, conexao=conexao)
+        self.assertEqual((novos, lidos), (3, 3))
+        self.assertIn('display aaa offline-record time 20:37:00 20:52:00 nop', conexao.comandos)
+        e = PppoeEvento.objects.get(username='cristhianosilva')
+        self.assertEqual((e.tipo, e.categoria, e.vlan), (PppoeEvento.TIPO_DESCONEXAO, 'perda_link', '209'))
+        self.assertEqual(e.ocorrido_em, datetime(2026, 12, 14, 20, 50, 23, tzinfo=UTC))
+        falha = PppoeEvento.objects.get(username='simoneferreira')
+        self.assertEqual((falha.tipo, falha.categoria), (PppoeEvento.TIPO_FALHA, 'ipv6'))
+        self.assertEqual(self.c.ultima_coleta_ate, self.agora)
+
+    def test_janelas_sobrepostas_nao_duplicam(self):
+        pppoe.coletar(self.c, self.agora, conexao=ConexaoFalsa())
+        novos, lidos = pppoe.coletar(self.c, self.agora + timedelta(minutes=1), conexao=ConexaoFalsa())
+        self.assertEqual((novos, lidos), (0, 3))
+        self.assertEqual(PppoeEvento.objects.count(), 3)
+
+    def test_mesmo_horario_de_outro_dia_e_descartado(self):
+        # `time` só olha a hora: no dia seguinte, os registros de ontem nesse horário também vêm.
+        novos, _ = pppoe.coletar(self.c, self.agora + timedelta(days=1), conexao=ConexaoFalsa())
+        self.assertEqual(novos, 0)
+
+    def test_sem_nop_responde_a_pergunta(self):
+        conexao = ConexaoFalsa(aceita_nop=False)
+        novos, _ = pppoe.coletar(self.c, self.agora, conexao=conexao)
+        self.assertIn('y', conexao.comandos)
+        self.assertTrue(PppoeEvento.objects.filter(username='brazcandido').exists())
+
+    def test_task_grava_erro_no_cadastro(self):
+        with mock.patch.object(pppoe, 'conectar', side_effect=OSError('Authentication failed')):
+            pppoe.coletar_task(self.c.id)
+        self.c.refresh_from_db()
+        self.assertIn('Authentication failed', self.c.ultimo_resultado)
+        self.assertIsNotNone(self.c.ultima_coleta_em)
+
+    def test_tick_so_para_coleta_ligada_e_sem_empilhar(self):
+        fila = mock.Mock()
+        fila.enqueue.return_value.id = 'job-1'
+        with mock.patch('django_rq.get_queue', return_value=fila):
+            self.assertEqual(pppoe.tick(), 0)
+            self.c.coleta_ativa = True
+            self.c.save()
+            self.assertEqual(pppoe.tick(), 1)
+            with mock.patch('olt.auto_update.pending_job_ids', return_value=['job-1']):
+                self.assertEqual(pppoe.tick(), 0)
+        self.assertEqual(fila.enqueue.call_count, 1)
+
+
+class EndpointTests(APITestCase):
+
+    def setUp(self):
+        self.user = User.objects.create_user('carlos', password='x')
+        self.c = Concentrador.objects.create(name='NE8000 Borda', host='10.0.0.9', username='leitura', password='x')
+        ClienteFibraIxc.objects.create(mac='', nome='Braz Candido', login='brazcandido')
+        base = datetime.now(UTC) - timedelta(minutes=20)
+        # brazcandido em loop: sessões de 3 min, 4 vezes.
+        for i in range(4):
+            PppoeEvento.objects.create(
+                concentrador=self.c, tipo='desconexao', username='brazcandido', mac='74fe-ceff-5f7b', ip='10.66.1.58',
+                vlan='2013', login_em=base + timedelta(minutes=4 * i), ocorrido_em=base + timedelta(minutes=4 * i + 3),
+                motivo='Receive LCP terminate request from user after IPCP negotiation.', categoria='cliente_encerrou')
+        PppoeEvento.objects.create(
+            concentrador=self.c, tipo='falha', username='simoneferreira', mac='9800-74d4-d0fe', ip='100.85.5.227',
+            vlan='200', login_em=base, ocorrido_em=base + timedelta(minutes=19),
+            motivo='IPv6 user managed flag error', categoria='ipv6')
+        self.client.force_authenticate(self.user)
+
+    def _get(self, nome, **params):
+        return self.client.get(reverse(f'api:{nome}'), params).data
+
+    def test_exige_login(self):
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get(reverse('api:pppoe_eventos')).status_code, 401)
+
+    def test_lista_em_ordem_cronologica_com_traducao(self):
+        d = self._get('pppoe_eventos')
+        self.assertEqual(len(d['itens']), 5)
+        primeiro = d['itens'][0]
+        self.assertEqual((primeiro['cliente'], primeiro['duracao_s'], primeiro['em_loop']), ('Braz Candido', 180, 4))
+        self.assertEqual(primeiro['rotulo'], 'Roteador do cliente encerrou')
+        self.assertEqual(d['itens'][-1]['gravidade'], 'aviso')
+
+    def test_tail_so_traz_novos(self):
+        d = self._get('pppoe_eventos')
+        self.assertEqual(self._get('pppoe_eventos', apos_id=d['maior_id'])['itens'], [])
+        novo = PppoeEvento.objects.create(concentrador=self.c, tipo='desconexao', username='x', ocorrido_em=datetime.now(UTC),
+                                          motivo='PPP with echo fail', categoria='perda_link')
+        self.assertEqual([i['id'] for i in self._get('pppoe_eventos', apos_id=d['maior_id'])['itens']], [novo.id])
+
+    def test_pagina_anterior(self):
+        d = self._get('pppoe_eventos', limit=2)
+        self.assertEqual(len(d['itens']), 2)
+        antes = self._get('pppoe_eventos', antes_id=d['menor_id'], limit=10)
+        self.assertEqual(len(antes['itens']), 3)
+
+    def test_busca_por_mac_em_outro_formato_e_por_nome(self):
+        self.assertEqual({i['username'] for i in self._get('pppoe_eventos', q='98:00:74:d4')['itens']}, {'simoneferreira'})
+        self.assertEqual({i['username'] for i in self._get('pppoe_eventos', q='candido')['itens']}, {'brazcandido'})
+
+    def test_filtros(self):
+        self.assertEqual(len(self._get('pppoe_eventos', tipo='falha')['itens']), 1)
+        self.assertEqual(len(self._get('pppoe_eventos', categoria='cliente_encerrou')['itens']), 4)
+
+    def test_resumo(self):
+        d = self._get('pppoe_resumo', minutos=30)
+        self.assertEqual((d['total'], d['falhas'], d['desconexoes']), (5, 1, 4))
+        self.assertEqual(d['em_loop'], [{'username': 'brazcandido', 'cliente': 'Braz Candido', 'quedas': 4}])
+        self.assertEqual(d['por_categoria'][0]['categoria'], 'cliente_encerrou')
