@@ -55,6 +55,9 @@ urlpatterns = [
     path('olt/update-system-data/', api_views.update_olt_system_data, name='update_olt_system_data'),
     path('olt/onus/<int:slot>/<int:port>/<int:position>/', api_views.remove_onu_view, name='remove_onu'),
     path('olt/onus/<int:slot>/<int:port>/<int:position>/reset/', api_views.reset_onu_view, name='reset_onu'),
+    # Reset em lote com a OLT de cada ONU (tela Desconexões > Quedas em massa) - olt/reset_lote.py
+    path('olt/onus/reset-lote/', desconexoes_views.reset_onus_lote, name='reset_onus_lote'),
+    path('olt/onus/reset-lote/<str:job_id>/', desconexoes_views.reset_onus_lote_status, name='reset_onus_lote_status'),
 
     # ONUs - leitura adicional (frontend interno)
     path('onus/duplicated/', api_views.DuplicatedOnuListAPIView.as_view(), name='onu_duplicated_list'),

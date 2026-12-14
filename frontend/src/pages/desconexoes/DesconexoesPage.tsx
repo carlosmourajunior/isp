@@ -13,6 +13,7 @@ import { Card, CardHeader, CardTitle, CardValue } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { useOlts } from '@/hooks/useOlts'
 import { useOnuActions } from '@/hooks/useOnuActions'
+import { chaveReset, useResetLote } from '@/hooks/useResetLote'
 import type {
   Causa,
   IncidenteMassivo,
@@ -549,6 +550,10 @@ function AbaMassivas({ oltId }: { oltId: string }) {
 
   const { resetOnu } = useOnuActions()
   const resetDialog = useConfirmDialog<ItemMassiva>()
+  // Seleção para reset em lote (chave = olt-pon-posição). Vale só para o incidente aberto.
+  const [selecionadas, setSelecionadas] = useState<Set<string>>(new Set())
+  const [confirmarLote, setConfirmarLote] = useState(false)
+  const lote = useResetLote()
 
   const { data, isLoading, isFetching, isError } = useQuery({
     queryKey: ['desconexoes-massivas', oltId, horas, minOnus, janela],
@@ -572,7 +577,40 @@ function AbaMassivas({ oltId }: { oltId: string }) {
     })
   }, [incidente, soAtivos, pon, busca])
 
-  const chave = (i: ItemMassiva) => `${i.olt_id}-${i.pon}-${i.position}`
+  const chave = (i: ItemMassiva) => chaveReset(i)
+  const selecionavel = (i: ItemMassiva) =>
+    i.olt_id != null && i.slot != null && i.port != null && i.cadastrada_na_olt
+
+  const visiveisSelecionaveis = itens.filter(selecionavel)
+  const todasMarcadas =
+    visiveisSelecionaveis.length > 0 && visiveisSelecionaveis.every((i) => selecionadas.has(chave(i)))
+  // As selecionadas do incidente inteiro (podem estar escondidas pelos filtros).
+  const alvosLote = (incidente?.itens ?? []).filter((i) => selecionavel(i) && selecionadas.has(chave(i)))
+  const porOlt = alvosLote.reduce<Record<string, number>>((acc, i) => {
+    acc[i.olt_nome || `OLT ${i.olt_id}`] = (acc[i.olt_nome || `OLT ${i.olt_id}`] ?? 0) + 1
+    return acc
+  }, {})
+  const resultadoLote = new Map((lote.status?.resultados ?? []).map((r) => [chaveReset(r), r]))
+
+  function alternar(i: ItemMassiva) {
+    setSelecionadas((s) => {
+      const n = new Set(s)
+      if (n.has(chave(i))) n.delete(chave(i))
+      else n.add(chave(i))
+      return n
+    })
+  }
+
+  function alternarTodas() {
+    setSelecionadas((s) => {
+      const n = new Set(s)
+      for (const i of visiveisSelecionaveis) {
+        if (todasMarcadas) n.delete(chave(i))
+        else n.add(chave(i))
+      }
+      return n
+    })
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -617,6 +655,7 @@ function AbaMassivas({ oltId }: { oltId: string }) {
                 onClick={() => {
                   setSelecionado(inc.id)
                   setPon('')
+                  setSelecionadas(new Set())
                 }}
               />
             ))}
@@ -687,12 +726,91 @@ function AbaMassivas({ oltId }: { oltId: string }) {
                 >
                   <Download className="size-4" /> CSV
                 </Button>
+                <Button
+                  size="sm"
+                  disabled={alvosLote.length === 0 || lote.emAndamento}
+                  onClick={() => setConfirmarLote(true)}
+                  title="Reinicia as ONUs marcadas, uma por vez"
+                >
+                  <RotateCw className="size-4" /> Reiniciar selecionadas ({alvosLote.length})
+                </Button>
+                {selecionadas.size > 0 && (
+                  <button
+                    className="text-xs text-muted-foreground underline"
+                    onClick={() => setSelecionadas(new Set())}
+                  >
+                    limpar seleção
+                  </button>
+                )}
               </div>
+
+              {lote.status && (
+                <div
+                  className={cn(
+                    'rounded-lg border px-3 py-2 text-sm',
+                    lote.concluido && lote.status.erros === 0 && lote.status.status === 'finished'
+                      ? 'border-emerald-500/40 bg-emerald-500/5'
+                      : lote.concluido
+                        ? 'border-amber-500/40 bg-amber-500/5'
+                        : 'border-border',
+                  )}
+                >
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="font-medium">
+                      {lote.concluido ? 'Reset em lote concluído' : 'Reiniciando ONUs…'}
+                    </span>
+                    <span className="font-data">
+                      {lote.status.feitas}/{lote.status.total}
+                    </span>
+                    <span className="text-emerald-600">{lote.status.ok} ok</span>
+                    {lote.status.erros > 0 && <span className="text-destructive">{lote.status.erros} falharam</span>}
+                    {lote.concluido && (
+                      <button className="ml-auto text-xs text-muted-foreground underline" onClick={lote.limpar}>
+                        fechar
+                      </button>
+                    )}
+                  </div>
+                  {!lote.concluido && lote.status.total > 0 && (
+                    <div className="mt-2 h-1.5 overflow-hidden rounded bg-muted">
+                      <div
+                        className="h-full bg-primary transition-all"
+                        style={{ width: `${(100 * lote.status.feitas) / lote.status.total}%` }}
+                      />
+                    </div>
+                  )}
+                  {lote.status.erro_job && (
+                    <p className="mt-1 text-xs text-destructive">O job falhou: {lote.status.erro_job}</p>
+                  )}
+                  {lote.concluido && lote.status.erros > 0 && (
+                    <details className="mt-1 text-xs">
+                      <summary className="cursor-pointer text-muted-foreground">Ver falhas</summary>
+                      <ul className="mt-1 font-data">
+                        {lote.status.resultados
+                          .filter((r) => !r.ok)
+                          .map((r) => (
+                            <li key={chaveReset(r)}>
+                              {r.serial} ({r.pon}/{r.position}): {r.erro}
+                            </li>
+                          ))}
+                      </ul>
+                    </details>
+                  )}
+                </div>
+              )}
 
               <div className="overflow-x-auto rounded-lg border border-border">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/50 text-left text-xs text-muted-foreground">
                     <tr>
+                      <th className="w-8 px-3 py-2">
+                        <input
+                          type="checkbox"
+                          aria-label="Selecionar todas as ONUs visíveis"
+                          checked={todasMarcadas}
+                          disabled={visiveisSelecionaveis.length === 0}
+                          onChange={alternarTodas}
+                        />
+                      </th>
                       <th className="px-3 py-2">Cliente</th>
                       <th className="px-3 py-2">PON / pos.</th>
                       <th className="px-3 py-2">IXC</th>
@@ -706,7 +824,7 @@ function AbaMassivas({ oltId }: { oltId: string }) {
                   <tbody>
                     {itens.length === 0 && (
                       <tr>
-                        <td colSpan={8} className="px-3 py-6 text-center text-muted-foreground">
+                        <td colSpan={9} className="px-3 py-6 text-center text-muted-foreground">
                           {incidente.pendentes === 0
                             ? 'Todas as ONUs dessa queda já voltaram.'
                             : 'Nenhuma ONU com esses filtros.'}
@@ -714,7 +832,19 @@ function AbaMassivas({ oltId }: { oltId: string }) {
                       </tr>
                     )}
                     {itens.map((i) => (
-                      <tr key={chave(i)} className="border-t border-border align-top">
+                      <tr
+                        key={chave(i)}
+                        className={cn('border-t border-border align-top', selecionadas.has(chave(i)) && 'bg-accent/40')}
+                      >
+                        <td className="px-3 py-2">
+                          <input
+                            type="checkbox"
+                            aria-label={`Selecionar ${i.serial}`}
+                            checked={selecionadas.has(chave(i))}
+                            disabled={!selecionavel(i)}
+                            onChange={() => alternar(i)}
+                          />
+                        </td>
                         <ClienteCelula i={i} />
                         <PonCelula i={i} />
                         <IxcCelula i={i} />
@@ -728,7 +858,18 @@ function AbaMassivas({ oltId }: { oltId: string }) {
                         </td>
                         <td className="max-w-xs px-3 py-2 text-xs text-muted-foreground">{i.endereco || '—'}</td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
-                          {reiniciadas.has(chave(i)) && <span className="mr-1 text-xs text-emerald-600">reset enviado</span>}
+                          {(() => {
+                            const r = resultadoLote.get(chave(i))
+                            if (r && !r.ok)
+                              return (
+                                <span className="mr-1 text-xs text-destructive" title={r.erro}>
+                                  reset falhou
+                                </span>
+                              )
+                            if (r?.ok || reiniciadas.has(chave(i)))
+                              return <span className="mr-1 text-xs text-emerald-600">reset enviado</span>
+                            return null
+                          })()}
                           <button
                             onClick={() => resetDialog.open(i)}
                             disabled={i.slot == null || i.port == null || !i.cadastrada_na_olt}
@@ -747,6 +888,36 @@ function AbaMassivas({ oltId }: { oltId: string }) {
           )}
         </>
       )}
+
+      <ConfirmDialog
+        open={confirmarLote}
+        title={`Reiniciar ${alvosLote.length} ONU(s)?`}
+        description={
+          <>
+            {Object.entries(porOlt).map(([olt, n]) => (
+              <span key={olt} className="block">
+                <span className="font-medium text-foreground">{n}</span> na {olt}
+              </span>
+            ))}
+            <span className="mt-2 block">
+              O reset é enviado uma ONU por vez (cerca de 1 s cada) e você acompanha o resultado aqui. ONU sem energia
+              não responde ao reset.
+            </span>
+          </>
+        }
+        confirmLabel="Reiniciar todas"
+        isLoading={lote.iniciar.isPending}
+        onCancel={() => setConfirmarLote(false)}
+        onConfirm={() =>
+          lote.iniciar.mutate(
+            alvosLote.map((i) => ({ olt_id: i.olt_id as number, pon: i.pon, position: i.position })),
+            {
+              onSuccess: () => setSelecionadas(new Set()),
+              onSettled: () => setConfirmarLote(false),
+            },
+          )
+        }
+      />
 
       <ConfirmDialog
         open={resetDialog.isOpen}
