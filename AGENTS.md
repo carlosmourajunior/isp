@@ -88,11 +88,14 @@ slots, alertas de sinal, disparo de sincronizações (RQ background jobs) e cada
   `/api/pppoe/resumo/`. Testar sem gravar: `manage.py testar_concentrador "<nome>" --bruto`.
   Período da coleta por concentrador no admin (1, 2 ou 5 min; "Coleta ligada" desliga).
   **Segunda análise** dos reincidentes (mais de 5 quedas ou falhas em 30 min,
-  [olt/pppoe_analise.py](olt/pppoe_analise.py)): cruza, só com o Postgres, a situação do IXC
-  (última sincronização), o sinal da ONU, LOS/dying gasp da ONU no syslog da OLT e o padrão das
-  quedas, e dá a causa provável - `GET /api/pppoe/reincidentes/` e `/api/pppoe/cliente/<login>/`.
-  As ações da tela reaproveitam endpoints existentes sem mudá-los: ler sinal/atualizar do IXC
-  (`POST /api/onus/<id>/atualizar/`) e reiniciar a ONU (`POST /api/olt/onus/reset-lote/`).
+  [olt/pppoe_analise.py](olt/pppoe_analise.py)): a situação do IXC é consultada **na hora pelo
+  login** ([olt/ixc_situacao.py](olt/ixc_situacao.py): radusuarios -> cliente_contrato, cache de
+  5 min no Redis; se o IXC não responder, usa a última sincronização e avisa) - nunca pela faixa
+  de IP. Cruza com o sinal da ONU, LOS/dying gasp da ONU no syslog da OLT e o padrão das quedas
+  (com bloqueio no IXC, o loop do roteador é consequência). `GET /api/pppoe/reincidentes/`,
+  `/api/pppoe/cliente/<login>/`, `POST .../consultar-ixc/` (ignora o cache) e `.../ler-sinal/`
+  (relê a ONU na OLT; `olt_operator_required`, sem `frontend_only` - a tela é usada pelo
+  subdomínio). Reset da ONU pelo `POST /api/olt/onus/reset-lote/`.
 - **SSH para OLT**: `netmiko` (device_type `alcatel_aos`, definido por OLT cadastrada).
 - **Frontend**: React 19 + Vite + TypeScript, TanStack Query + TanStack Table, Tailwind 4,
   React Router 7, axios com interceptor de refresh de JWT.

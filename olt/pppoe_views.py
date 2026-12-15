@@ -18,6 +18,12 @@ Endpoints da tela "Log PPPoE" (estilo log do Winbox). Só leem o Postgres - a co
         padrão (IXC_PERMITIR_ESCRITA), só staff/superuser ou permissão 'olt.zerar_mac_ixc'.
         -> 200 {status: ok|alerta, mensagem, mac_antes} | 403 sem permissão/escrita desligada
            | 502 {status: erro, mensagem}
+    POST /api/pppoe/cliente/<login>/consultar-ixc/
+        Refaz a análise consultando o IXC agora (ignora o cache de 5 min). Só leitura.
+    POST /api/pppoe/cliente/<login>/ler-sinal/
+        Relê na OLT a PON da ONU do cliente (status, sinal, MAC) e refaz a análise. Toca a OLT:
+        operador da OLT (olt_operator_required), sem a trava de IP interno do onus/<id>/atualizar/ -
+        a tela é usada pelo subdomínio, de fora da rede.
 """
 import logging
 import re
@@ -31,10 +37,10 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from . import ixc_login, pppoe_analise
+from . import ixc_login, ixc_situacao, pppoe_analise
 from .models import ClienteFibraIxc, Concentrador, PppoeEvento
 from .pppoe import CATEGORIAS, descricao_categoria
-from .security import get_client_ip
+from .security import get_client_ip, olt_operator_required
 
 audit_logger = logging.getLogger('olt.user_activity')
 
@@ -239,3 +245,31 @@ def pppoe_zerar_mac(request, login):
     codigo = status.HTTP_502_BAD_GATEWAY if alteracao.status == 'erro' else status.HTTP_200_OK
     return Response({'status': alteracao.status, 'mensagem': alteracao.mensagem, 'mac_antes': alteracao.valor_antes},
                     status=codigo)
+def _minutos(request):
+    return min(max(_int(request.query_params.get('minutos'), pppoe_analise.JANELA_PADRAO_MIN), 5), 24 * 60)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def pppoe_consultar_ixc(request, login):
+    ixc_situacao.limpar_cache(login)
+    return Response(pppoe_analise.analisar(login, _minutos(request)))
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@olt_operator_required
+def pppoe_ler_sinal(request, login):
+    from .onu_atualizar_views import _da_olt
+
+    onu = pppoe_analise.onu_do_login(login)
+    if onu is None or onu.olt is None:
+        return Response({'error': 'Não achei a ONU deste login (ou ela está sem OLT).'}, status=status.HTTP_404_NOT_FOUND)
+    try:
+        _, mensagens = _da_olt(onu)
+    except Exception:
+        logging.getLogger('olt.connector').exception(f"PPPoE: leitura da ONU {onu.pon}/{onu.position} de {login} falhou")
+        return Response({'error': 'Não foi possível ler a OLT agora.'}, status=status.HTTP_502_BAD_GATEWAY)
+    audit_logger.info(f"AUDIT: acao=ler_sinal_onu login={login} pon={onu.pon}/{onu.position} olt_id={onu.olt_id} "
+                      f"user={request.user.username} ip={get_client_ip(request)}")
+    return Response({'mensagens': mensagens, 'analise': pppoe_analise.analisar(login, _minutos(request))})
