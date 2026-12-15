@@ -1,26 +1,34 @@
 """
 Segunda análise de um login PPPoE reincidente (caiu ou falhou mais de 5 vezes na janela).
 
-Cruza, sem consultar nenhuma API (só o que já está no Postgres):
-  - IXC (última sincronização): contrato/internet bloqueado ou inativo;
+Cruza:
+  - IXC consultado NA HORA pelo login (olt/ixc_situacao.py, cache de 5 min): login desativado,
+    contrato/internet bloqueado ou inativo. Se o IXC não responder, usa a última sincronização
+    (ClienteFibraIxc) e avisa. A faixa de IP nunca é usada para deduzir bloqueio;
   - sinal da ONU do cliente (última leitura da OLT): crítico, no limite ou forte demais;
   - syslog da OLT para essa ONU na janela: dying gasp (energia) e LOS (fibra);
   - o padrão das próprias quedas no NE8000 (quem encerra, duração das sessões).
-Dado fresco é sob demanda pela tela: "atualizar da OLT / do IXC" usa o endpoint que já existe
-(POST /api/onus/<id>/atualizar/), e o reset da ONU usa o reset em lote (olt/reset_lote.py).
+Pela tela: "Consultar IXC agora" e "Ler sinal na OLT" (endpoints do painel em olt/pppoe_views.py),
+reset da ONU pelo reset em lote (olt/reset_lote.py) e zerar MAC (olt/ixc_login.py).
 
     GET /api/pppoe/cliente/<login>/?minutos=30
 """
+import logging
 from collections import Counter
-from datetime import timedelta
+from datetime import datetime, timedelta
 from statistics import median
+from zoneinfo import ZoneInfo
 
 from django.utils import timezone
 
+from . import ixc_situacao
 from .contrato import situacao_contrato
 from .models import ONU, ClienteFibraIxc, OntEvent, PppoeEvento
 from .pppoe import descricao_categoria
 from .sinal import ALERTA, CRITICO
+
+logger = logging.getLogger(__name__)
+TZ = ZoneInfo('America/Sao_Paulo')
 
 JANELA_PADRAO_MIN = 30
 REINCIDENTE_MIN = 6      # "mais de 5" quedas (ou falhas) na janela
@@ -44,7 +52,24 @@ def cliente_do_login(login):
             or ClienteFibraIxc.objects.filter(login=login).order_by('-id').first())
 
 
-def analisar(login, minutos=JANELA_PADRAO_MIN, agora=None):
+def onu_do_login(login, cliente=None):
+    cliente = cliente or cliente_do_login(login)
+    if not (cliente and cliente.mac):
+        return None
+    return ONU.objects.select_related('olt').filter(serial=cliente.mac).order_by('-id').first()
+
+
+def _cliente(local, ixc):
+    if local is None and ixc is None:
+        return None
+    return {
+        'nome': local.nome if local else '',
+        'id_contrato': (ixc or {}).get('id_contrato') or (local.id_contrato if local else ''),
+        'situacao': ixc['rotulo'] if ixc else situacao_contrato(local)[1],
+    }
+
+
+def analisar(login, minutos=JANELA_PADRAO_MIN, agora=None, consultar_ixc=True):
     agora = agora or timezone.now()
     desde = agora - timedelta(minutes=minutos)
     eventos = list(PppoeEvento.objects.filter(username=login, ocorrido_em__gte=desde)
@@ -55,14 +80,36 @@ def analisar(login, minutos=JANELA_PADRAO_MIN, agora=None):
     duracoes = [int((e.ocorrido_em - e.login_em).total_seconds()) for e in desconexoes if e.login_em]
 
     cliente = cliente_do_login(login)
-    onu = None
-    if cliente and cliente.mac:
-        onu = ONU.objects.select_related('olt').filter(serial=cliente.mac).order_by('-id').first()
+    onu = onu_do_login(login, cliente)
 
     achados = []
+    por_categoria = Counter(e.categoria for e in desconexoes)
+    principal = por_categoria.most_common(1)[0][0] if por_categoria else None
 
-    # 1) IXC
-    if cliente is None:
+    # 1) IXC - na hora, pelo login
+    ixc = None
+    if consultar_ixc:
+        try:
+            ixc = ixc_situacao.situacao_login(login)
+        except Exception:
+            logger.exception(f"PPPoE: consulta do login {login} no IXC falhou - usando a última sincronização")
+    if ixc is not None:
+        consultado = f"Consultado no IXC às {datetime.fromisoformat(ixc['consultado_em']).astimezone(TZ):%H:%M}"
+        if ixc['codigo'] == 'bloqueado':
+            detalhe = 'Com bloqueio, o IXC entrega o acesso de bloqueio ou recusa a conexão.'
+            if principal in ('cliente_encerrou', 'redisca', 'perda_link'):
+                detalhe = ('Bloqueado, o login cai no acesso de bloqueio: sem internet, o roteador derruba e refaz '
+                           'a conexão sem parar. As quedas são consequência do bloqueio - resolver no financeiro.')
+            achados.append(_achado('critico', f"Bloqueado no IXC: {ixc['rotulo']}", f"{detalhe} {consultado}."))
+        elif ixc['codigo'] in ('inativo', 'sem_login'):
+            achados.append(_achado('critico', f"IXC: {ixc['rotulo']}",
+                                   f"O RADIUS não deve liberar o acesso. {consultado}."))
+        elif ixc['codigo'] == 'sem_contrato':
+            achados.append(_achado('aviso', 'IXC: login sem contrato vinculado',
+                                   f'Conferir o cadastro do cliente no IXC. {consultado}.'))
+        else:
+            achados.append(_achado('ok', 'IXC: contrato e internet ativos', f'{consultado}.'))
+    elif cliente is None:
         achados.append(_achado('aviso', 'Login não encontrado nos clientes fibra do IXC',
                                'Pode ser cliente de rádio, login novo ainda não sincronizado ou cadastro sem ONU.'))
     else:
@@ -78,6 +125,9 @@ def analisar(login, minutos=JANELA_PADRAO_MIN, agora=None):
                                    'Conferir o cadastro do cliente no IXC.'))
         else:
             achados.append(_achado('ok', 'IXC: contrato e internet ativos', 'Segundo a última sincronização.'))
+    if ixc is None and consultar_ixc:
+        achados.append(_achado('info', 'O IXC não respondeu agora',
+                               'A situação do contrato acima é da última sincronização e pode estar desatualizada.'))
 
     # 2) Sinal da ONU
     if onu is None:
@@ -116,10 +166,11 @@ def analisar(login, minutos=JANELA_PADRAO_MIN, agora=None):
             achados.append(_achado('aviso', f'A ONU desligou por falta de energia {eventos_onu[OntEvent.TYPE_DYING_GASP]}×',
                                    'Dying gasp: energia instável na casa do cliente (tomada, fonte, estabilizador).'))
 
-    # 4) Padrão das quedas no NE8000
-    por_categoria = Counter(e.categoria for e in desconexoes)
-    principal = por_categoria.most_common(1)[0][0] if por_categoria else None
-    if principal == 'cliente_encerrou':
+    # 4) Padrão das quedas no NE8000 (com bloqueio no IXC, o padrão é consequência - já explicado acima)
+    bloqueado = ixc is not None and ixc['codigo'] in ('bloqueado', 'inativo', 'sem_login')
+    if bloqueado:
+        pass
+    elif principal == 'cliente_encerrou':
         texto = 'O próprio roteador encerra a sessão.'
         if len(duracoes) >= 3 and max(duracoes) - min(duracoes) <= 60:
             texto += (f' As sessões duram quase sempre {_fmt_duracao(int(median(duracoes)))}: padrão regular, '
@@ -162,11 +213,7 @@ def analisar(login, minutos=JANELA_PADRAO_MIN, agora=None):
             'ultimo_ip': next((e.ip for e in reversed(eventos) if e.ip), ''),
             'ultimo_mac': next((e.mac for e in reversed(eventos) if e.mac), ''),
         },
-        'cliente': None if cliente is None else {
-            'nome': cliente.nome,
-            'id_contrato': cliente.id_contrato,
-            'situacao': situacao_contrato(cliente)[1],
-        },
+        'cliente': _cliente(cliente, ixc),
         'onu': None if onu is None else {
             'id': onu.id,
             'olt_id': onu.olt_id,

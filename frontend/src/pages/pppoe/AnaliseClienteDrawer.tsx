@@ -47,14 +47,25 @@ export function AnaliseClienteDrawer({
   })
   const a = analise.data
 
-  const atualizar = useMutation({
-    mutationFn: async (fonte: 'olt' | 'ixc') =>
-      (await api.post<{ mensagens: string[] }>(`/onus/${a?.onu?.id}/atualizar/`, { fonte })).data,
-    onSuccess: (d, fonte) => {
-      toast.success(fonte === 'olt' ? 'Sinal lido na OLT' : 'Dados atualizados do IXC', d.mensagens.join(' '))
-      qc.invalidateQueries({ queryKey: ['pppoe-cliente', login] })
+  const base = `/pppoe/cliente/${encodeURIComponent(login)}`
+  // Endpoints do próprio painel (sem a trava de rede interna do onus/<id>/atualizar/, que barrava
+  // quem usa o sistema pelo subdomínio).
+  const consultarIxc = useMutation({
+    mutationFn: async () => (await api.post<AnaliseCliente>(`${base}/consultar-ixc/`)).data,
+    onSuccess: (d) => {
+      qc.setQueryData(['pppoe-cliente', login], d)
+      toast.success('IXC consultado agora', d.cliente?.situacao ?? '')
     },
-    onError: (err) => toast.error('Não foi possível atualizar', motivoDoErro(err)),
+    onError: (err) => toast.error('Não foi possível consultar o IXC', motivoDoErro(err)),
+  })
+  const lerSinal = useMutation({
+    mutationFn: async () =>
+      (await api.post<{ mensagens: string[]; analise: AnaliseCliente }>(`${base}/ler-sinal/`)).data,
+    onSuccess: (d) => {
+      qc.setQueryData(['pppoe-cliente', login], d.analise)
+      toast.success('Sinal lido na OLT', d.mensagens.join(' '))
+    },
+    onError: (err) => toast.error('Não foi possível ler a OLT', motivoDoErro(err)),
   })
 
   const zerarMac = useMutation({
@@ -178,20 +189,20 @@ export function AnaliseClienteDrawer({
               <Button
                 size="sm"
                 variant="outline"
-                disabled={!a.onu || atualizar.isPending}
-                onClick={() => atualizar.mutate('olt')}
+                disabled={!a.onu || lerSinal.isPending}
+                onClick={() => lerSinal.mutate()}
                 title="Lê agora na OLT o sinal e o estado desta ONU"
               >
-                <RefreshCw className="size-4" /> Ler sinal na OLT
+                <RefreshCw className={cn('size-4', lerSinal.isPending && 'animate-spin')} /> Ler sinal na OLT
               </Button>
               <Button
                 size="sm"
                 variant="outline"
-                disabled={!a.onu || atualizar.isPending}
-                onClick={() => atualizar.mutate('ixc')}
-                title="Busca agora no IXC a situação do contrato e da internet"
+                disabled={consultarIxc.isPending}
+                onClick={() => consultarIxc.mutate()}
+                title="Consulta agora no IXC o login, o contrato e o status da internet (bloqueios)"
               >
-                <RefreshCw className="size-4" /> Atualizar do IXC
+                <RefreshCw className={cn('size-4', consultarIxc.isPending && 'animate-spin')} /> Consultar IXC agora
               </Button>
               <Button
                 size="sm"
