@@ -236,8 +236,12 @@ def pppoe_zerar_mac(request, login):
                         status=status.HTTP_403_FORBIDDEN)
     try:
         alteracao = ixc_login.zerar_mac(login, user.username)
-    except ixc_login.EscritaDesligada as e:
-        return Response({'error': str(e)}, status=status.HTTP_403_FORBIDDEN)
+    except ixc_login.EscritaDesligada:
+        audit_logger.warning(
+            f"AUDIT: acao=zerar_mac_ixc_bloqueado login={login} "
+            f"user={user.username} user_id={user.pk} ip={get_client_ip(request)} motivo=escrita_desligada"
+        )
+        return Response({'error': 'Operação não permitida no momento.'}, status=status.HTTP_403_FORBIDDEN)
     audit_logger.info(
         f"AUDIT: acao=zerar_mac_ixc login={login} mac_antes={alteracao.valor_antes or '-'} "
         f"resultado={alteracao.status} user={user.username} user_id={user.pk} ip={get_client_ip(request)}"
