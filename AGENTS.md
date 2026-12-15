@@ -70,8 +70,10 @@ slots, alertas de sinal, disparo de sincronizações (RQ background jobs) e cada
 - **Log PPPoE do NE8000**: [olt/pppoe.py](olt/pppoe.py). O concentrador (BRAS Huawei NE8000,
   model `Concentrador`, senha criptografada) é lido por SSH, **só leitura**, a cada minuto quando
   "Coleta ligada" (desligada por padrão): `display aaa offline-record` e
-  `display aaa online-fail-record` com `time HH:MM:SS HH:MM:SS nop` (só hora, no relógio do
-  equipamento, em UTC na VIA01; janela que cruza a meia-noite vira duas consultas). O scheduler
+  `display aaa online-fail-record` com `time HH:MM:SS HH:MM:SS` (só hora, no relógio do
+  equipamento, em UTC na VIA01; janela que cruza a meia-noite vira duas consultas; o NE8000 não
+  aceita `nop` junto com `time`, então a coleta responde `y` a cada `[Y/N]`). Sessões de gerência
+  (ex.: usuário do IXC por Telnet) ficam na categoria `gerencia`, escondida por padrão. O scheduler
   só enfileira (`pppoe.tick()`); o SSH roda no `rq_worker`. Cada registro vira `PppoeEvento`
   com o motivo traduzido (`CATEGORIAS`/`REGRAS`); janelas sobrepostas caem na constraint única.
   Tela `/pppoe` (estilo log do Winbox, rolagem automática) via `GET /api/pppoe/eventos/` e

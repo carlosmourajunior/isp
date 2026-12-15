@@ -25,7 +25,7 @@ from .pppoe import CATEGORIAS, descricao_categoria
 
 LIMITE_PADRAO = 300
 LIMITE_MAXIMO = 1000
-LOOP_JANELA_MIN = 30   # "em loop": mesmo login caindo N vezes nesse intervalo
+LOOP_JANELA_MIN = 30   # "em loop": mesmo login caindo (ou falhando) N vezes nesse intervalo
 LOOP_MIN_QUEDAS = 3
 
 
@@ -51,16 +51,19 @@ def _clientes(usernames):
 
 
 def logins_em_loop(agora=None, concentrador_id=None):
-    """{login: quedas} de quem caiu LOOP_MIN_QUEDAS+ vezes nos últimos LOOP_JANELA_MIN minutos."""
+    """{(login, tipo): vezes} de quem caiu - ou teve o login recusado - LOOP_MIN_QUEDAS+ vezes
+    nos últimos LOOP_JANELA_MIN minutos (roteador reconectando sem parar, ou tentando de novo e
+    de novo com senha errada)."""
     agora = agora or timezone.now()
-    qs = PppoeEvento.objects.filter(tipo=PppoeEvento.TIPO_DESCONEXAO,
-                                    ocorrido_em__gte=agora - timedelta(minutes=LOOP_JANELA_MIN))
+    qs = (PppoeEvento.objects.filter(ocorrido_em__gte=agora - timedelta(minutes=LOOP_JANELA_MIN))
+          .exclude(categoria='gerencia'))
     if concentrador_id:
         qs = qs.filter(concentrador_id=concentrador_id)
-    return dict(
-        qs.values('username').annotate(n=Count('id')).filter(n__gte=LOOP_MIN_QUEDAS)
-        .values_list('username', 'n')
-    )
+    return {
+        (u, t): n for u, t, n in
+        qs.values('username', 'tipo').annotate(n=Count('id')).filter(n__gte=LOOP_MIN_QUEDAS)
+        .values_list('username', 'tipo', 'n')
+    }
 
 
 def _serializar(e, clientes, loop):
@@ -84,7 +87,8 @@ def _serializar(e, clientes, loop):
         'vlan': e.vlan,
         'motivo': e.motivo,
         'concentrador': e.concentrador.name,
-        'em_loop': loop.get(e.username, 0) if e.tipo == PppoeEvento.TIPO_DESCONEXAO else 0,
+        'tipo_acesso': e.tipo_acesso,
+        'em_loop': loop.get((e.username, e.tipo), 0),
         **descricao_categoria(e.categoria),
     }
 
@@ -102,6 +106,9 @@ def pppoe_eventos(request):
         qs = qs.filter(tipo=p['tipo'])
     if p.get('categoria') in CATEGORIAS:
         qs = qs.filter(categoria=p['categoria'])
+    else:
+        # Sessões administrativas no NE8000 (ex.: o IXC) só aparecem quando pedidas.
+        qs = qs.exclude(categoria='gerencia')
     busca = (p.get('q') or '').strip()
     if busca:
         filtro = Q(username__icontains=busca) | Q(ip__startswith=busca) | Q(vlan=busca) | cliente_busca(busca)
@@ -134,10 +141,11 @@ def pppoe_eventos(request):
 def pppoe_resumo(request):
     minutos = min(max(_int(request.query_params.get('minutos'), 15), 1), 24 * 60)
     agora = timezone.now()
-    recentes = PppoeEvento.objects.filter(ocorrido_em__gte=agora - timedelta(minutes=minutos))
+    recentes = (PppoeEvento.objects.filter(ocorrido_em__gte=agora - timedelta(minutes=minutos))
+                .exclude(categoria='gerencia'))
     por_categoria = Counter(dict(recentes.values('categoria').annotate(n=Count('id')).values_list('categoria', 'n')))
     loop = logins_em_loop(agora)
-    clientes = _clientes(set(loop))
+    clientes = _clientes({u for u, _ in loop})
     return Response({
         'minutos': minutos,
         'total': sum(por_categoria.values()),
@@ -148,8 +156,8 @@ def pppoe_resumo(request):
             for c, n in por_categoria.most_common()
         ],
         'em_loop': [
-            {'username': u, 'cliente': clientes.get(u, ''), 'quedas': n}
-            for u, n in sorted(loop.items(), key=lambda x: -x[1])
+            {'username': u, 'tipo': t, 'cliente': clientes.get(u, ''), 'quedas': n}
+            for (u, t), n in sorted(loop.items(), key=lambda x: -x[1])
         ],
         'loop_janela_min': LOOP_JANELA_MIN,
         'concentradores': [

@@ -43,7 +43,7 @@ class Command(BaseCommand):
                 inicio, fim = pppoe.calcular_janela(concentrador, agora)
                 for ini, f in pppoe.janelas(inicio, fim, tz):
                     for base in ('display aaa offline-record', 'display aaa online-fail-record'):
-                        comando = f'{base} time {ini} {f} nop'
+                        comando = pppoe.comando(base, ini, f)
                         self.stdout.write(self.style.MIGRATE_HEADING(f"\n>>> {comando}"))
                         self.stdout.write(pppoe.executar(conexao, comando)[:5000])
             eventos, _ = pppoe.coletar(concentrador, agora, salvar=False, conexao=conexao)

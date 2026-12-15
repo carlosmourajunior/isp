@@ -100,6 +100,17 @@ class ParserTests(TestCase):
     def test_saida_vazia(self):
         self.assertEqual(pppoe.parse_registros('<PPPE_HW_VIA01_BDM>'), [])
 
+    def test_motivos_novos_do_ne8000(self):
+        self.assertEqual(pppoe.classificar('Receive PADR packet from user while user online'), 'redisca')
+        self.assertEqual(pppoe.classificar('DHCPV6 repeat solicit'), 'ipv6')
+        self.assertEqual(pppoe.classificar('RADIUS authentication reject'), 'autenticacao')
+        # O usuário do IXC no NE8000 (Telnet/SSH) não é cliente.
+        self.assertEqual(pppoe.classificar('Client disconnect', 'Telnet'), 'gerencia')
+        self.assertEqual(pppoe.classificar('PPP with echo fail', 'PPPoE'), 'perda_link')
+
+    def test_tipo_de_acesso(self):
+        self.assertEqual(pppoe.parse_registros(OFFLINE)[0]['tipo_acesso'], 'PPPoE')
+
     def test_classificacao_dos_motivos_reais(self):
         self.assertEqual(pppoe.classificar('Receive LCP terminate request from user after IPCP negotiation.'),
                          'cliente_encerrou')
@@ -119,26 +130,36 @@ class ParserTests(TestCase):
         )
 
 
-class ConexaoFalsa:
-    """Responde aos comandos como o NE8000: offline/falha conforme o comando."""
+PERGUNTA = "  Are you sure to display some information? [Y/N]:"
 
-    def __init__(self, offline=OFFLINE, falha=FALHA, aceita_nop=True):
-        self.offline, self.falha, self.aceita_nop = offline, falha, aceita_nop
+
+class ConexaoFalsa:
+    """Como o NE8000 da VIA01: recusa `nop` junto com `time` e pergunta [Y/N] entre os
+    registros - cada 'y' devolve o próximo bloco."""
+
+    def __init__(self, offline=OFFLINE, falha=FALHA):
         self.comandos = []
-        self.perguntou = False
+        self.paginas = []
+        self.respostas = {'offline-record': self._paginar(offline), 'online-fail-record': self._paginar(falha)}
+
+    @staticmethod
+    def _paginar(saida):
+        blocos = [b for b in saida.split('  --------------------------------------------\n') if 'User name' in b]
+        return ['  --------------------------------------------\n' + b.split('<PPPE')[0] for b in blocos]
 
     def send_command(self, comando, **kwargs):
         self.comandos.append(comando)
-        if comando == 'y':
-            return OFFLINE.split('  --------------------------------------------\n  User name          : cristhianosilva')[0]
-        if comando.endswith(' nop') and not self.aceita_nop:
+        if comando.endswith(' nop'):
             return "                     ^\nError: Too many parameters found at '^' position."
-        if 'offline-record' in comando:
-            if not self.aceita_nop and not self.perguntou:
-                self.perguntou = True
-                return COM_PERGUNTA
-            return self.offline
-        return self.falha
+        if comando == 'y':
+            pagina = self.paginas.pop(0)
+        else:
+            chave = 'offline-record' if 'offline-record' in comando else 'online-fail-record'
+            self.paginas = list(self.respostas[chave])
+            if not self.paginas:
+                return '<PPPE_HW_VIA01_BDM>'
+            pagina = self.paginas.pop(0)
+        return pagina + (PERGUNTA if self.paginas else '<PPPE_HW_VIA01_BDM>')
 
     def disconnect(self):
         pass
@@ -154,7 +175,9 @@ class ColetaTests(TestCase):
         conexao = ConexaoFalsa()
         novos, lidos = pppoe.coletar(self.c, self.agora, conexao=conexao)
         self.assertEqual((novos, lidos), (3, 3))
-        self.assertIn('display aaa offline-record time 20:37:00 20:52:00 nop', conexao.comandos)
+        self.assertIn('display aaa offline-record time 20:37:00 20:52:00', conexao.comandos)
+        self.assertNotIn(' nop', ' '.join(conexao.comandos))
+        self.assertEqual(conexao.comandos.count('y'), 1)  # 2 desconexões = 1 pergunta [Y/N]
         e = PppoeEvento.objects.get(username='cristhianosilva')
         self.assertEqual((e.tipo, e.categoria, e.vlan), (PppoeEvento.TIPO_DESCONEXAO, 'perda_link', '209'))
         self.assertEqual(e.ocorrido_em, datetime(2026, 12, 14, 20, 50, 23, tzinfo=UTC))
@@ -173,18 +196,26 @@ class ColetaTests(TestCase):
         novos, _ = pppoe.coletar(self.c, self.agora + timedelta(days=1), conexao=ConexaoFalsa())
         self.assertEqual(novos, 0)
 
-    def test_sem_nop_responde_a_pergunta(self):
-        conexao = ConexaoFalsa(aceita_nop=False)
-        novos, _ = pppoe.coletar(self.c, self.agora, conexao=conexao)
-        self.assertIn('y', conexao.comandos)
-        self.assertTrue(PppoeEvento.objects.filter(username='brazcandido').exists())
+    def test_comando_recusado_vira_erro(self):
+        conexao = ConexaoFalsa()
+        conexao.send_command = lambda *a, **k: "Error: Unrecognized command found at '^' position."
+        with self.assertRaises(pppoe.ErroColeta):
+            pppoe.coletar(self.c, self.agora, conexao=conexao)
 
-    def test_task_grava_erro_no_cadastro(self):
-        with mock.patch.object(pppoe, 'conectar', side_effect=OSError('Authentication failed')):
+    def test_task_grava_erro_claro_sem_detalhe_interno(self):
+        from netmiko.exceptions import NetmikoAuthenticationException
+
+        with mock.patch.object(pppoe, 'conectar', side_effect=NetmikoAuthenticationException('detalhe interno 10.0.0.9')):
             pppoe.coletar_task(self.c.id)
         self.c.refresh_from_db()
-        self.assertIn('Authentication failed', self.c.ultimo_resultado)
+        self.assertIn('autenticação SSH', self.c.ultimo_resultado)
+        self.assertNotIn('10.0.0.9', self.c.ultimo_resultado)
         self.assertIsNotNone(self.c.ultima_coleta_em)
+
+        with mock.patch.object(pppoe, 'conectar', side_effect=ValueError('stack trace')):
+            pppoe.coletar_task(self.c.id)
+        self.c.refresh_from_db()
+        self.assertEqual(self.c.ultimo_resultado, 'Erro: Erro interno na coleta: ver o log do rq_worker')
 
     def test_tick_so_para_coleta_ligada_e_sem_empilhar(self):
         fila = mock.Mock()
@@ -254,8 +285,27 @@ class EndpointTests(APITestCase):
         self.assertEqual(len(self._get('pppoe_eventos', tipo='falha')['itens']), 1)
         self.assertEqual(len(self._get('pppoe_eventos', categoria='cliente_encerrou')['itens']), 4)
 
+    def test_gerencia_escondida_por_padrao(self):
+        PppoeEvento.objects.create(concentrador=self.c, tipo='desconexao', username='ixcsoft', ip='172.31.255.5',
+                                   tipo_acesso='Telnet', ocorrido_em=datetime.now(UTC),
+                                   motivo='Client disconnect', categoria='gerencia')
+        self.assertNotIn('ixcsoft', {i['username'] for i in self._get('pppoe_eventos')['itens']})
+        self.assertEqual([i['username'] for i in self._get('pppoe_eventos', categoria='gerencia')['itens']], ['ixcsoft'])
+        self.assertEqual(self._get('pppoe_resumo', minutos=30)['total'], 5)
+
+    def test_falhas_repetidas_contam_como_loop(self):
+        agora = datetime.now(UTC)
+        for i in range(5):
+            PppoeEvento.objects.create(concentrador=self.c, tipo='falha', username='anamaria', mac='m', vlan='2014',
+                                       login_em=agora - timedelta(seconds=20 * i), ocorrido_em=agora - timedelta(seconds=20 * i),
+                                       motivo='RADIUS authentication reject', categoria='autenticacao')
+        loop = {(l['username'], l['tipo']): l['quedas'] for l in self._get('pppoe_resumo', minutos=30)['em_loop']}
+        self.assertEqual(loop[('anamaria', 'falha')], 5)
+        falha = [i for i in self._get('pppoe_eventos', tipo='falha')['itens'] if i['username'] == 'anamaria'][0]
+        self.assertEqual(falha['em_loop'], 5)
+
     def test_resumo(self):
         d = self._get('pppoe_resumo', minutos=30)
         self.assertEqual((d['total'], d['falhas'], d['desconexoes']), (5, 1, 4))
-        self.assertEqual(d['em_loop'], [{'username': 'brazcandido', 'cliente': 'Braz Candido', 'quedas': 4}])
+        self.assertEqual(d['em_loop'], [{'username': 'brazcandido', 'tipo': 'desconexao', 'cliente': 'Braz Candido', 'quedas': 4}])
         self.assertEqual(d['por_categoria'][0]['categoria'], 'cliente_encerrou')
