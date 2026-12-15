@@ -265,11 +265,11 @@ class ConcentradorForm(forms.ModelForm):
 @register(Concentrador)
 class ConcentradorAdmin(admin.ModelAdmin):
     form = ConcentradorForm
-    list_display = ('name', 'host', 'coleta_ativa', 'ultima_coleta_em', 'ultimo_resultado')
+    list_display = ('name', 'host', 'coleta_ativa', 'intervalo_minutos', 'ultima_coleta_em', 'ultimo_resultado')
     fieldsets = (
         (None, {'fields': ('name', 'host', 'ssh_port', 'username', 'password', 'device_type', 'fuso_horario')}),
         ('Coleta', {
-            'fields': ('coleta_ativa', 'ultima_coleta_em', 'ultima_coleta_ate', 'ultimo_resultado'),
+            'fields': ('coleta_ativa', 'intervalo_minutos', 'ultima_coleta_em', 'ultima_coleta_ate', 'ultimo_resultado'),
             'description': "Antes de ligar, teste com: manage.py testar_concentrador <nome> (não grava nada).",
         }),
     )

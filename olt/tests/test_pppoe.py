@@ -379,3 +379,114 @@ class EndpointTests(APITestCase):
         self.assertEqual((d['total'], d['falhas'], d['desconexoes']), (5, 1, 4))
         self.assertEqual(d['em_loop'], [{'username': 'brazcandido', 'tipo': 'desconexao', 'cliente': 'Braz Candido', 'quedas': 4}])
         self.assertEqual(d['por_categoria'][0]['categoria'], 'cliente_encerrou')
+
+
+class PeriodoDaColetaTests(TestCase):
+
+    def test_respeita_1_2_e_5_minutos(self):
+        c = Concentrador.objects.create(name='NE', host='h', username='u', password='x', coleta_ativa=True,
+                                        intervalo_minutos=2)
+        agora = datetime(2026, 12, 15, 13, 0, tzinfo=UTC)
+        fila = mock.Mock()
+        fila.enqueue.return_value.id = ''
+        with mock.patch('django_rq.get_queue', return_value=fila):
+            c.ultima_coleta_em = agora - timedelta(minutes=1)
+            c.save()
+            self.assertEqual(pppoe.tick(agora), 0)          # 1 min < 2 min
+            c.ultima_coleta_em = agora - timedelta(minutes=2)
+            c.save()
+            self.assertEqual(pppoe.tick(agora), 1)
+            c.refresh_from_db()
+            c.intervalo_minutos, c.ultima_coleta_em = 5, agora - timedelta(minutes=3)
+            c.save()
+            self.assertEqual(pppoe.tick(agora), 0)
+            c.coleta_ativa, c.ultima_coleta_em = False, None
+            c.save()
+            self.assertEqual(pppoe.tick(agora), 0)          # desligada
+
+
+class AnaliseTests(APITestCase):
+    """Segunda análise dos reincidentes: IXC, sinal, eventos da ONU e padrão das quedas."""
+
+    def setUp(self):
+        from olt.models import ONU, OntEvent, Olt
+
+        self.user = User.objects.create_user('carlos', password='x')
+        self.client.force_authenticate(self.user)
+        self.c = Concentrador.objects.create(name='NE', host='h', username='u', password='x')
+        self.olt = Olt.objects.create(name='OLT Borda da Mata', host='10.0.0.1', username='u', password='p')
+        self.onu = ONU.objects.create(olt=self.olt, pon='1/1/1/12', position=5, serial='ALCLB1', mac='m',
+                                      oper_state='up', desc1='', desc2='', ont_rx_sig=-20.5)
+        self.cliente = ClienteFibraIxc.objects.create(mac='ALCLB1', nome='Braz Candido', login='brazcandido',
+                                                      vinculado=True, status_contrato='A', status_internet='A')
+        self.agora = datetime.now(UTC)
+        self.OntEvent = OntEvent
+
+    def _quedas(self, n, categoria='cliente_encerrou', motivo='Receive LCP terminate request from user after IPCP negotiation.',
+                duracao_s=204, tipo='desconexao', login='brazcandido'):
+        for i in range(n):
+            fim = self.agora - timedelta(minutes=3.5 * i)
+            PppoeEvento.objects.create(concentrador=self.c, tipo=tipo, username=login, mac='74fe-ceff-5f7b',
+                                       ip=f'10.66.1.{i}', vlan='2013', login_em=fim - timedelta(seconds=duracao_s),
+                                       ocorrido_em=fim, motivo=motivo, categoria=categoria)
+
+    def _analise(self, login='brazcandido'):
+        return self.client.get(reverse('api:pppoe_cliente', kwargs={'login': login})).data
+
+    def test_roteador_em_loop_com_ixc_e_sinal_ok(self):
+        self._quedas(8)
+        a = self._analise()
+        self.assertTrue(a['reincidente'])
+        self.assertEqual(a['conclusao'], 'Roteador reconectando sozinho')
+        self.assertIn('3m24s', a['achados'][0]['detalhe'])
+        self.assertIn('Sinal bom: -20.50 dBm', [x['titulo'] for x in a['achados']])
+        self.assertEqual((a['onu']['pon'], a['onu']['position']), ('1/1/1/12', 5))
+        self.assertEqual(a['cliente']['nome'], 'Braz Candido')
+
+    def test_bloqueio_no_ixc_vem_primeiro(self):
+        self.cliente.status_internet = 'FA'
+        self.cliente.save()
+        self._quedas(6)
+        a = self._analise()
+        self.assertEqual(a['achados'][0]['nivel'], 'critico')
+        self.assertEqual(a['conclusao'], 'Bloqueado no IXC: Financeiro em atraso')
+
+    def test_sinal_critico(self):
+        self.onu.ont_rx_sig = -30.1
+        self.onu.save()
+        self._quedas(6, categoria='perda_link', motivo='PPP with echo fail')
+        self.assertEqual(self._analise()['conclusao'], 'Sinal crítico: -30.10 dBm')
+
+    def test_los_e_dying_gasp_da_onu(self):
+        for tipo in (self.OntEvent.TYPE_LOS, self.OntEvent.TYPE_LOS, self.OntEvent.TYPE_DYING_GASP):
+            self.OntEvent.objects.create(olt=self.olt, pon='1/1/1/12', position=5, serial='ALCLB1',
+                                         event_type=tipo, alarm_type='x', occurred_at=self.agora - timedelta(minutes=2))
+        self._quedas(6, categoria='perda_link', motivo='PPP with echo fail')
+        a = self._analise()
+        titulos = [x['titulo'] for x in a['achados']]
+        self.assertEqual(a['conclusao'], 'A ONU perdeu o sinal óptico 2×')
+        self.assertIn('A ONU desligou por falta de energia 1×', titulos)
+        self.assertEqual(a['onu']['eventos'], {'los': 2, 'dying_gasp': 1})
+
+    def test_perda_de_contato_sem_queda_da_onu(self):
+        self._quedas(6, categoria='perda_link', motivo='PPP with echo fail')
+        self.assertEqual(self._analise()['conclusao'], 'Perda de contato sem queda da ONU')
+
+    def test_login_fora_do_ixc(self):
+        self._quedas(6, login='desconhecido')
+        a = self._analise('desconhecido')
+        self.assertIsNone(a['onu'])
+        self.assertEqual(a['achados'][0]['titulo'], 'Login não encontrado nos clientes fibra do IXC')
+
+    def test_falhas_de_login_repetidas(self):
+        self._quedas(7, tipo='falha', categoria='autenticacao', motivo='RADIUS authentication reject')
+        a = self._analise()
+        self.assertTrue(a['reincidente'])
+        self.assertEqual(a['conclusao'], 'Login recusado pelo RADIUS 7×')
+
+    def test_lista_de_reincidentes_so_acima_de_5(self):
+        self._quedas(6)
+        self._quedas(5, login='outro')
+        d = self.client.get(reverse('api:pppoe_reincidentes')).data
+        self.assertEqual([i['login'] for i in d['itens']], ['brazcandido'])
+        self.assertEqual(d['itens'][0]['conclusao'], 'Roteador reconectando sozinho')
