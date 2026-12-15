@@ -1,6 +1,6 @@
 """
 Testa a coleta PPPoE de um concentrador sem gravar nada: conecta por SSH, lê os últimos
-N minutos de desconexões e falhas de login e mostra como cada uma seria interpretada.
+N minutos de conexões, desconexões e falhas de login e mostra como cada uma seria interpretada.
 
     python manage.py testar_concentrador "NE8000 Borda" --minutos 30
     python manage.py testar_concentrador "NE8000 Borda" --bruto   # mostra também a saída crua do NE8000
@@ -18,7 +18,7 @@ TZ = ZoneInfo('America/Sao_Paulo')
 
 
 class Command(BaseCommand):
-    help = 'Lê os registros PPPoE recentes do concentrador e mostra a interpretação (não grava)'
+    help = 'Lê conexões, desconexões e falhas PPPoE recentes do concentrador e mostra a interpretação (não grava)'
 
     def add_arguments(self, parser):
         parser.add_argument('nome', help='Nome do concentrador no admin')
@@ -46,6 +46,9 @@ class Command(BaseCommand):
                         comando = pppoe.comando(base, ini, f)
                         self.stdout.write(self.style.MIGRATE_HEADING(f"\n>>> {comando}"))
                         self.stdout.write(pppoe.executar(conexao, comando)[:5000])
+                comando = pppoe.comando_conexoes(inicio, fim)
+                self.stdout.write(self.style.MIGRATE_HEADING(f"\n>>> {comando}"))
+                self.stdout.write(pppoe.executar(conexao, comando)[:5000])
             eventos, _ = pppoe.coletar(concentrador, agora, salvar=False, conexao=conexao)
         finally:
             conexao.disconnect()

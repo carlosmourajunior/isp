@@ -67,10 +67,11 @@ slots, alertas de sinal, disparo de sincronizações (RQ background jobs) e cada
   interruptores no admin ("Bot do Telegram"), ambos desligados por padrão: o bot e os
   comandos na OLT. Hoje a única ação na OLT é de leitura (`show equipment slot lt:1/1/<lt>`);
   o reset da placa entra no mesmo fluxo depois de combinado com o usuário.
-- **Log PPPoE do NE8000**: [olt/pppoe.py](olt/pppoe.py). O concentrador (BRAS Huawei NE8000,
+- **Log PPPoE do NE8000** (conexões, desconexões e falhas de login): [olt/pppoe.py](olt/pppoe.py). O concentrador (BRAS Huawei NE8000,
   model `Concentrador`, senha criptografada) é lido por SSH, **só leitura**, a cada minuto quando
   "Coleta ligada" (desligada por padrão): `display aaa offline-record` e
-  `display aaa online-fail-record` com `time HH:MM:SS HH:MM:SS` (só hora, no relógio do
+  `display aaa online-fail-record` com `time HH:MM:SS HH:MM:SS`, e as conexões com
+  `display access-user time <segundos> verbose` ("Access start time" exato; até 7200 s) (só hora, no relógio do
   equipamento, em UTC na VIA01; janela que cruza a meia-noite vira duas consultas; o NE8000 não
   aceita `nop` junto com `time`, então a coleta responde `y` a cada `[Y/N]`). Sessões de gerência
   (ex.: usuário do IXC por Telnet) ficam na categoria `gerencia`, escondida por padrão. O scheduler

@@ -130,17 +130,53 @@ class ParserTests(TestCase):
         )
 
 
-PERGUNTA = "  Are you sure to display some information? [Y/N]:"
+def verbose(usuario, mac, ip, vlan, inicio, indice):
+    """Um usuário do `display access-user time N verbose` (recorte do NE8000 real)."""
+    return f"""  -------------------------------------------------------------------
+Basic:
+  User access index             : {indice}
+  State                         : Used
+  User name                     : {usuario}
+  Domain name                   : via01
+  User access interface         : Eth-Trunk1.{vlan}
+  User access physical interface: 25GE0/5/22
+  User access PeVlan/CeVlan     : {vlan}/-
+  User MAC                      : {mac}
+  User IP address               : {ip}
+  User access type              : PPPoE
+  User authentication type      : PPP authentication
+  Access start time             : {inicio}
+
+AAA:
+  Authen result                 : Success
+  Accounting start time         : {inicio}
+  Online time (h:min:sec)       : 00:01:52
+  Calling-station-id            : 8c:90:2d:05:cc:32
+
+Dslam information :
+  Circuit ID                       :-
+  Access loop encapsulation        :0x000000
+  -------------------------------------------------------------------
+"""
+
+
+CONEXOES = [
+    verbose('waldirsantos', '8c90-2d05-cc32', '10.66.1.40', '200', '2026-12-14 20:49:43', 54274),
+    verbose('brazcandido', '74fe-ceff-5f7b', '10.66.1.125', '2013', '2026-12-14 20:50:30', 54278),
+]
+
+PERGUNTA = "Are you sure to display some information? [Y/N]:"
 
 
 class ConexaoFalsa:
     """Como o NE8000 da VIA01: recusa `nop` junto com `time` e pergunta [Y/N] entre os
     registros - cada 'y' devolve o próximo bloco."""
 
-    def __init__(self, offline=OFFLINE, falha=FALHA):
+    def __init__(self, offline=OFFLINE, falha=FALHA, conexoes=None):
         self.comandos = []
         self.paginas = []
-        self.respostas = {'offline-record': self._paginar(offline), 'online-fail-record': self._paginar(falha)}
+        self.respostas = {'offline-record': self._paginar(offline), 'online-fail-record': self._paginar(falha),
+                          'access-user': list(CONEXOES if conexoes is None else conexoes)}
 
     @staticmethod
     def _paginar(saida):
@@ -154,7 +190,7 @@ class ConexaoFalsa:
         if comando == 'y':
             pagina = self.paginas.pop(0)
         else:
-            chave = 'offline-record' if 'offline-record' in comando else 'online-fail-record'
+            chave = next(c for c in self.respostas if c in comando)
             self.paginas = list(self.respostas[chave])
             if not self.paginas:
                 return '<PPPE_HW_VIA01_BDM>'
@@ -172,12 +208,13 @@ class ColetaTests(TestCase):
         self.agora = datetime(2026, 12, 14, 20, 52, tzinfo=UTC)
 
     def test_primeira_coleta_grava_e_classifica(self):
-        conexao = ConexaoFalsa()
+        conexao = ConexaoFalsa(conexoes=[])
         novos, lidos = pppoe.coletar(self.c, self.agora, conexao=conexao)
         self.assertEqual((novos, lidos), (3, 3))
         self.assertIn('display aaa offline-record time 20:37:00 20:52:00', conexao.comandos)
         self.assertNotIn(' nop', ' '.join(conexao.comandos))
         self.assertEqual(conexao.comandos.count('y'), 1)  # 2 desconexões = 1 pergunta [Y/N]
+        self.assertIn('display access-user time 960 verbose', conexao.comandos)  # 15 min + 1 min de folga
         e = PppoeEvento.objects.get(username='cristhianosilva')
         self.assertEqual((e.tipo, e.categoria, e.vlan), (PppoeEvento.TIPO_DESCONEXAO, 'perda_link', '209'))
         self.assertEqual(e.ocorrido_em, datetime(2026, 12, 14, 20, 50, 23, tzinfo=UTC))
@@ -188,13 +225,33 @@ class ColetaTests(TestCase):
     def test_janelas_sobrepostas_nao_duplicam(self):
         pppoe.coletar(self.c, self.agora, conexao=ConexaoFalsa())
         novos, lidos = pppoe.coletar(self.c, self.agora + timedelta(minutes=1), conexao=ConexaoFalsa())
-        self.assertEqual((novos, lidos), (0, 3))
-        self.assertEqual(PppoeEvento.objects.count(), 3)
+        self.assertEqual((novos, lidos), (0, 5))
+        self.assertEqual(PppoeEvento.objects.count(), 5)
+
+    def test_conexoes_com_horario_exato(self):
+        conexao = ConexaoFalsa()
+        pppoe.coletar(self.c, self.agora, conexao=conexao)
+        c = PppoeEvento.objects.get(tipo=PppoeEvento.TIPO_CONEXAO, username='waldirsantos')
+        self.assertEqual(c.ocorrido_em, datetime(2026, 12, 14, 20, 49, 43, tzinfo=UTC))
+        self.assertEqual((c.categoria, c.vlan, c.ip, c.mac, c.tipo_acesso),
+                         ('conectou', '200', '10.66.1.40', '8c90-2d05-cc32', 'PPPoE'))
+        self.assertEqual(PppoeEvento.objects.filter(tipo=PppoeEvento.TIPO_CONEXAO).count(), 2)
+        # A pergunta [Y/N] entre os dois usuários foi respondida.
+        self.assertGreaterEqual(conexao.comandos.count('y'), 2)
+
+    def test_comando_de_conexoes_respeita_o_limite_do_ne8000(self):
+        fim = self.agora
+        self.assertEqual(pppoe.comando_conexoes(fim - timedelta(minutes=6), fim), 'display access-user time 420 verbose')
+        self.assertEqual(pppoe.comando_conexoes(fim - timedelta(hours=5), fim), 'display access-user time 7200 verbose')
 
     def test_mesmo_horario_de_outro_dia_e_descartado(self):
         # `time` só olha a hora: no dia seguinte, os registros de ontem nesse horário também vêm.
         novos, _ = pppoe.coletar(self.c, self.agora + timedelta(days=1), conexao=ConexaoFalsa())
         self.assertEqual(novos, 0)
+
+    def test_pergunta_sem_resposta_nao_e_recusa(self):
+        self.assertFalse(pppoe._recusou("Error: Please choose 'YES' or 'NO' first before pressing 'Enter'. [Y/N]:"))
+        self.assertTrue(pppoe._recusou("Error: Too many parameters found at '^' position."))
 
     def test_comando_recusado_vira_erro(self):
         conexao = ConexaoFalsa()
@@ -292,6 +349,19 @@ class EndpointTests(APITestCase):
         self.assertNotIn('ixcsoft', {i['username'] for i in self._get('pppoe_eventos')['itens']})
         self.assertEqual([i['username'] for i in self._get('pppoe_eventos', categoria='gerencia')['itens']], ['ixcsoft'])
         self.assertEqual(self._get('pppoe_resumo', minutos=30)['total'], 5)
+
+    def test_conexoes_no_log_e_fora_do_loop(self):
+        agora = datetime.now(UTC)
+        for i in range(4):
+            PppoeEvento.objects.create(concentrador=self.c, tipo='conexao', username='brazcandido', mac='m', vlan='2013',
+                                       login_em=agora - timedelta(minutes=i), ocorrido_em=agora - timedelta(minutes=i),
+                                       categoria='conectou')
+        conexoes = self._get('pppoe_eventos', tipo='conexao')['itens']
+        self.assertEqual(len(conexoes), 4)
+        self.assertEqual((conexoes[0]['rotulo'], conexoes[0]['gravidade'], conexoes[0]['em_loop']), ('Conectou', 'ok', 0))
+        resumo = self._get('pppoe_resumo', minutos=30)
+        self.assertEqual(resumo['conexoes'], 4)
+        self.assertEqual([(l['username'], l['tipo']) for l in resumo['em_loop']], [('brazcandido', 'desconexao')])
 
     def test_falhas_repetidas_contam_como_loop(self):
         agora = datetime.now(UTC)

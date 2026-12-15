@@ -676,9 +676,10 @@ class Concentrador(models.Model):
 class PppoeEvento(models.Model):
     """Uma desconexão ou falha de login PPPoE lida do concentrador."""
 
+    TIPO_CONEXAO = 'conexao'
     TIPO_DESCONEXAO = 'desconexao'
     TIPO_FALHA = 'falha'
-    TIPO_CHOICES = [(TIPO_DESCONEXAO, 'Desconexão'), (TIPO_FALHA, 'Falha de login')]
+    TIPO_CHOICES = [(TIPO_CONEXAO, 'Conexão'), (TIPO_DESCONEXAO, 'Desconexão'), (TIPO_FALHA, 'Falha de login')]
 
     concentrador = models.ForeignKey(Concentrador, on_delete=models.CASCADE, related_name='eventos')
     tipo = models.CharField(max_length=12, choices=TIPO_CHOICES)
@@ -692,7 +693,7 @@ class PppoeEvento(models.Model):
     ipv6_prefixo = models.CharField(max_length=60, blank=True, default='')
     ipv6_pd = models.CharField(max_length=60, blank=True, default='')
     login_em = models.DateTimeField(null=True, blank=True)
-    # Desconexão: hora da queda. Falha: hora da tentativa (o NE8000 só registra o login).
+    # Conexão: início do acesso. Desconexão: hora da queda. Falha: hora da tentativa (o NE8000 só registra o login).
     ocorrido_em = models.DateTimeField(db_index=True)
     motivo = models.CharField(max_length=255, blank=True, default='', verbose_name="Motivo (texto do NE8000)")
     categoria = models.CharField(max_length=30, db_index=True)

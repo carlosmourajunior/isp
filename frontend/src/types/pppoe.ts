@@ -1,8 +1,8 @@
-export type Gravidade = 'info' | 'aviso' | 'erro' | 'critico'
+export type Gravidade = 'ok' | 'info' | 'aviso' | 'erro' | 'critico'
 
 export interface EventoPppoe {
   id: number
-  tipo: 'desconexao' | 'falha'
+  tipo: 'conexao' | 'desconexao' | 'falha'
   ocorrido_em: string
   login_em: string | null
   duracao_s: number | null
@@ -36,6 +36,7 @@ export interface ResumoPppoe {
   total: number
   falhas: number
   desconexoes: number
+  conexoes: number
   por_categoria: { categoria: string; rotulo: string; gravidade: Gravidade; acao: string; quantidade: number }[]
   em_loop: { username: string; tipo: 'desconexao' | 'falha'; cliente: string; quedas: number }[]
   loop_janela_min: number
