@@ -9,12 +9,13 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { EventoPppoe, Gravidade, PaginaEventos, ResumoPppoe } from '@/types/pppoe'
 
-// Log PPPoE do NE8000 no estilo da janela de Log do Winbox: lista densa, mais novo embaixo,
+// Log PPPoE do NE8000 (conexões, desconexões e falhas de login) no estilo da janela de Log do Winbox: lista densa, mais novo embaixo,
 // rolagem automática enquanto você está no fim; rolou para cima, ela pausa e mostra "↓ N novas".
 const INTERVALO_MS = 3000
 const MAX_LINHAS = 3000 // memória do navegador: descarta as mais antigas da tela (continuam no banco)
 
 const CATEGORIAS = [
+  { value: 'conectou', label: 'Conectou' },
   { value: 'cliente_encerrou', label: 'Roteador do cliente encerrou' },
   { value: 'perda_link', label: 'Perdeu contato com o cliente' },
   { value: 'redisca', label: 'Roteador reconectou sem encerrar' },
@@ -32,10 +33,17 @@ const CATEGORIAS = [
 ]
 
 // Mesma grade no cabeçalho e nas linhas (classe literal para o Tailwind enxergar).
+const TIPOS: Record<EventoPppoe['tipo'], { rotulo: string; cor: string }> = {
+  conexao: { rotulo: 'conectou', cor: 'text-emerald-600 dark:text-emerald-400' },
+  desconexao: { rotulo: 'desconectou', cor: '' },
+  falha: { rotulo: 'falha login', cor: 'text-amber-600 dark:text-amber-400' },
+}
+
 const COLUNAS =
   'grid grid-cols-[7.25rem_5.5rem_12rem_minmax(9rem,1.2fr)_7rem_6.75rem_3rem_3.75rem_minmax(8rem,2fr)] gap-x-3 px-3 text-xs'
 
 const COR_GRAVIDADE: Record<Gravidade, string> = {
+  ok: 'text-emerald-600 dark:text-emerald-400',
   info: 'text-muted-foreground',
   aviso: 'text-amber-600 dark:text-amber-400',
   erro: 'text-red-600 dark:text-red-400',
@@ -43,6 +51,7 @@ const COR_GRAVIDADE: Record<Gravidade, string> = {
 }
 
 const FUNDO_GRAVIDADE: Record<Gravidade, string> = {
+  ok: '',
   info: '',
   aviso: '',
   erro: 'bg-red-500/5',
@@ -207,7 +216,7 @@ export function PppoeLogPage() {
     <div className="flex h-[calc(100vh-7rem)] flex-col">
       <PageHeader
         title="Log PPPoE"
-        description="Desconexões e falhas de login lidas do NE8000, com o motivo traduzido. Novas linhas entram embaixo sozinhas."
+        description="Conexões, desconexões e falhas de login lidas do NE8000, com o motivo traduzido. Novas linhas entram embaixo sozinhas."
       />
 
       {semColeta && (
@@ -225,7 +234,8 @@ export function PppoeLogPage() {
       {r && (
         <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
           <span className="text-muted-foreground">
-            Últimos {r.minutos} min: <span className="font-data text-foreground">{r.desconexoes}</span> desconexões ·{' '}
+            Últimos {r.minutos} min: <span className="font-data text-emerald-600">{r.conexoes}</span> conexões ·{' '}
+            <span className="font-data text-foreground">{r.desconexoes}</span> desconexões ·{' '}
             <span className="font-data text-foreground">{r.falhas}</span> falhas de login
           </span>
           {r.por_categoria.map((c) => (
@@ -279,6 +289,7 @@ export function PppoeLogPage() {
           value={tipo}
           onChange={setTipo}
           options={[
+            { value: 'conexao', label: 'Conexões' },
             { value: 'desconexao', label: 'Desconexões' },
             { value: 'falha', label: 'Falhas de login' },
           ]}
@@ -322,9 +333,7 @@ export function PppoeLogPage() {
                 className={cn(COLUNAS, 'cursor-pointer py-0.5 hover:bg-accent/50')}
               >
                 <span className="text-muted-foreground">{hora(e.ocorrido_em)}</span>
-                <span className={e.tipo === 'falha' ? 'text-amber-600 dark:text-amber-400' : ''}>
-                  {e.tipo === 'falha' ? 'falha login' : 'desconectou'}
-                </span>
+                <span className={TIPOS[e.tipo].cor}>{TIPOS[e.tipo].rotulo}</span>
                 <span className={cn('truncate', COR_GRAVIDADE[e.gravidade])} title={e.acao}>
                   {e.rotulo}
                 </span>

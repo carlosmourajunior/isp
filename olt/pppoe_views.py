@@ -2,7 +2,7 @@
 Endpoints da tela "Log PPPoE" (estilo log do Winbox). Só leem o Postgres - a coleta no NE8000
 é feita pelo scheduler/RQ (olt/pppoe.py).
 
-    GET /api/pppoe/eventos/?apos_id=&antes_id=&q=&tipo=&categoria=&concentrador=&limit=
+    GET /api/pppoe/eventos/?apos_id=&antes_id=&q=&tipo=conexao|desconexao|falha&categoria=&concentrador=&limit=
         apos_id   -> só eventos novos (o "tail": a tela chama a cada poucos segundos)
         antes_id  -> página anterior (rolar para cima carrega mais antigos)
         sem os dois -> os `limit` mais recentes
@@ -56,7 +56,7 @@ def logins_em_loop(agora=None, concentrador_id=None):
     de novo com senha errada)."""
     agora = agora or timezone.now()
     qs = (PppoeEvento.objects.filter(ocorrido_em__gte=agora - timedelta(minutes=LOOP_JANELA_MIN))
-          .exclude(categoria='gerencia'))
+          .exclude(categoria='gerencia').exclude(tipo=PppoeEvento.TIPO_CONEXAO))
     if concentrador_id:
         qs = qs.filter(concentrador_id=concentrador_id)
     return {
@@ -102,7 +102,7 @@ def pppoe_eventos(request):
 
     if p.get('concentrador'):
         qs = qs.filter(concentrador_id=_int(p.get('concentrador'), 0))
-    if p.get('tipo') in (PppoeEvento.TIPO_DESCONEXAO, PppoeEvento.TIPO_FALHA):
+    if p.get('tipo') in (PppoeEvento.TIPO_CONEXAO, PppoeEvento.TIPO_DESCONEXAO, PppoeEvento.TIPO_FALHA):
         qs = qs.filter(tipo=p['tipo'])
     if p.get('categoria') in CATEGORIAS:
         qs = qs.filter(categoria=p['categoria'])
@@ -150,6 +150,7 @@ def pppoe_resumo(request):
         'minutos': minutos,
         'total': sum(por_categoria.values()),
         'falhas': recentes.filter(tipo=PppoeEvento.TIPO_FALHA).count(),
+        'conexoes': recentes.filter(tipo=PppoeEvento.TIPO_CONEXAO).count(),
         'desconexoes': recentes.filter(tipo=PppoeEvento.TIPO_DESCONEXAO).count(),
         'por_categoria': [
             {**descricao_categoria(c), 'quantidade': n}

@@ -1,5 +1,5 @@
 """
-Log PPPoE do concentrador (Huawei NE8000): desconexões e falhas de login.
+Log PPPoE do concentrador (Huawei NE8000): conexões, desconexões e falhas de login.
 
 Fonte: o próprio NE8000, por SSH (só leitura), a cada minuto quando a coleta está ligada
 (Admin > Concentradores PPPoE). Falhas de login muitas vezes nem chegam ao RADIUS/IXC
@@ -7,12 +7,17 @@ Fonte: o próprio NE8000, por SSH (só leitura), a cada minuto quando a coleta e
 
     display aaa offline-record      time HH:MM:SS HH:MM:SS
     display aaa online-fail-record  time HH:MM:SS HH:MM:SS
+    display access-user time <segundos> verbose      (conexões: quem entrou nos últimos N s)
 
 A saída são blocos "Campo : Valor" separados por tracejado. `time` só aceita hora (sem data,
 no relógio do equipamento): uma janela que cruza a meia-noite vira duas consultas, e registros
 repetidos (janelas sobrepostas, ou o mesmo horário de outro dia) caem na constraint única.
 O NE8000 da VIA01 não aceita `nop` junto com `time` ("Too many parameters"), então a coleta
 responde 'y' a cada [Y/N] que ele pergunta entre os registros.
+
+Conexões: o NE8000 não tem registro de conexões (só offline/online-fail). O `display access-user
+time N` lista quem está online há no máximo N segundos (1-7200); o `verbose` traz o "Access start
+time" exato. Num apagão, a volta traz centenas de conexões de uma vez - a coleta só demora mais.
 
 Fluxo: scheduler (a cada minuto) -> tick() enfileira coletar_task no RQ -> SSH -> parse ->
 classificar -> PppoeEvento. A tela /pppoe lê pelos endpoints em olt/pppoe_views.py.
@@ -30,6 +35,7 @@ PRIMEIRA_JANELA_MIN = 15   # primeira coleta (ou depois de muito tempo parado) o
 SOBREPOSICAO_S = 300       # cada coleta volta 5 min: falha de login é registrada pela hora do login, às vezes gravada depois
 MAX_JANELA_MIN = 60        # coleta parada por horas: pega só a última hora (o NE8000 tem buffer limitado)
 MAX_CONFIRMACOES = 5000    # trava de sanidade se o equipamento insistir no [Y/N]
+FOLGA_RELOGIO = timedelta(minutes=10)  # diferença tolerada entre o relógio do NE8000 e o do servidor
 
 PROMPT_RE = r'(\[Y/N\]:\s*$|<[^<>\r\n]+>\s*$)'
 
@@ -40,6 +46,7 @@ CAMPOS = {
     'user name': 'username',
     'domain name': 'dominio',
     'user access type': 'tipo_acesso',
+    'access start time': 'inicio_acesso',
     'user mac': 'mac',
     'user interface': 'interface',
     'user access interface': 'interface',
@@ -90,8 +97,10 @@ def _vlan(texto):
 
 # --- Tradução dos motivos ---------------------------------------------------------------------
 
-# (categoria, rótulo, gravidade, o que fazer). Gravidade: info (normal), aviso, erro, critico (afeta muitos).
+# (categoria, rótulo, gravidade, o que fazer). Gravidade: ok (conectou), info (normal), aviso, erro,
+# critico (afeta muitos).
 CATEGORIAS = {
+    'conectou': ('Conectou', 'ok', 'Sessão PPPoE estabelecida.'),
     'cliente_encerrou': ('Roteador do cliente encerrou', 'info',
                          'Normal se isolado (reinício, desligamento). Se o mesmo login repete em poucos minutos, '
                          'o roteador está reconectando em loop: firmware, configuração de IPv6 ou teste de conexão do roteador.'),
@@ -163,6 +172,15 @@ def descricao_categoria(categoria):
     return {'categoria': categoria, 'rotulo': rotulo, 'gravidade': gravidade, 'acao': acao}
 
 
+def categoria_do(tipo, registro):
+    from .models import PppoeEvento
+
+    categoria = classificar(registro.get('motivo'), registro.get('tipo_acesso'))
+    if tipo == PppoeEvento.TIPO_CONEXAO and categoria != 'gerencia':
+        return 'conectou'
+    return categoria
+
+
 def para_eventos(concentrador, registros, tipo):
     """Registros do parser -> PppoeEvento (não salvos)."""
     from .models import PppoeEvento
@@ -170,8 +188,11 @@ def para_eventos(concentrador, registros, tipo):
     tz = ZoneInfo(concentrador.fuso_horario or 'UTC')
     eventos = []
     for r in registros:
-        login_em = _data(r.get('login_em'), tz)
-        ocorrido = _data(r.get('offline_em'), tz) if tipo == PppoeEvento.TIPO_DESCONEXAO else login_em
+        if tipo == PppoeEvento.TIPO_CONEXAO:
+            login_em = ocorrido = _data(r.get('inicio_acesso'), tz)
+        else:
+            login_em = _data(r.get('login_em'), tz)
+            ocorrido = _data(r.get('offline_em'), tz) if tipo == PppoeEvento.TIPO_DESCONEXAO else login_em
         if ocorrido is None:
             continue
         eventos.append(PppoeEvento(
@@ -180,7 +201,7 @@ def para_eventos(concentrador, registros, tipo):
             vlan=_vlan(r.get('vlan'))[:20], ip=r.get('ip', '')[:45], ipv6_prefixo=r.get('ipv6_prefixo', '')[:60],
             ipv6_pd=r.get('ipv6_pd', '')[:60], login_em=login_em, ocorrido_em=ocorrido,
             tipo_acesso=r.get('tipo_acesso', '')[:20],
-            motivo=r.get('motivo', '')[:255], categoria=classificar(r.get('motivo'), r.get('tipo_acesso')),
+            motivo=r.get('motivo', '')[:255], categoria=categoria_do(tipo, r),
         ))
     return eventos
 
@@ -254,10 +275,31 @@ def comando(base, hora_ini, hora_fim):
     return f'{base} time {hora_ini} {hora_fim}'
 
 
+MAX_SEGUNDOS_ONLINE = 7200  # limite do `display access-user time`
+
+
+def comando_conexoes(inicio, fim):
+    # Folga de 1 min: o relógio do NE8000 e o do servidor não batem ao segundo.
+    segundos = min(MAX_SEGUNDOS_ONLINE, int((fim - inicio).total_seconds()) + 60)
+    return f'display access-user time {segundos} verbose'
+
+
+def _recusou(saida):
+    # "Error: Please choose 'YES' or 'NO'" é só a pergunta [Y/N] repetida, não recusa do comando.
+    return any(l.strip().startswith('Error:') and "choose 'YES' or 'NO'" not in l for l in saida.splitlines())
+
+
 def ler_registros(conexao, base, hora_ini, hora_fim):
     saida = executar(conexao, comando(base, hora_ini, hora_fim))
-    if re.search(r'^\s*Error:', saida, re.MULTILINE):
+    if _recusou(saida):
         raise ErroColeta(f"O NE8000 recusou o comando '{base} time ...'")
+    return parse_registros(saida)
+
+
+def ler_conexoes(conexao, inicio, fim):
+    saida = executar(conexao, comando_conexoes(inicio, fim))
+    if _recusou(saida):
+        raise ErroColeta("O NE8000 recusou o comando 'display access-user time ... verbose'")
     return parse_registros(saida)
 
 
@@ -276,6 +318,7 @@ def coletar(concentrador, agora=None, salvar=True, conexao=None):
             for base, tipo in (('display aaa offline-record', PppoeEvento.TIPO_DESCONEXAO),
                                ('display aaa online-fail-record', PppoeEvento.TIPO_FALHA)):
                 eventos += para_eventos(concentrador, ler_registros(conexao, base, hora_ini, hora_fim), tipo)
+        conexoes = para_eventos(concentrador, ler_conexoes(conexao, inicio, fim), PppoeEvento.TIPO_CONEXAO)
     finally:
         if propria:
             try:
@@ -284,7 +327,10 @@ def coletar(concentrador, agora=None, salvar=True, conexao=None):
                 pass
 
     # `time` só olha a hora: registros do mesmo horário em outro dia também vêm. Fica só a janela.
+    # As conexões já vêm por "online há no máximo N s": o filtro é só de sanidade, com folga para o
+    # relógio do NE8000 não bater ao segundo com o do servidor.
     eventos = [e for e in eventos if inicio - timedelta(seconds=1) <= e.ocorrido_em <= fim + timedelta(seconds=1)]
+    eventos += [e for e in conexoes if inicio - FOLGA_RELOGIO <= e.ocorrido_em <= fim + FOLGA_RELOGIO]
     if not salvar:
         return eventos, len(eventos)
     antes = PppoeEvento.objects.filter(concentrador=concentrador).count()
@@ -325,7 +371,8 @@ def tick():
     for concentrador in Concentrador.objects.filter(coleta_ativa=True):
         if concentrador.ultimo_job_id and pending_job_ids(fila, [concentrador.ultimo_job_id]):
             continue
-        job = fila.enqueue(coletar_task, concentrador.id, job_timeout=300)
+        # Folga para a volta de um apagão: centenas de conexões, cada uma com um [Y/N].
+        job = fila.enqueue(coletar_task, concentrador.id, job_timeout=900)
         concentrador.ultimo_job_id = job.id
         concentrador.save(update_fields=['ultimo_job_id'])
         enfileirados += 1
