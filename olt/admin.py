@@ -5,7 +5,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.contrib.admin import register
 from django.contrib import messages
-from olt.models import ONU, Olt, OltUsers, PlacaOnu, AllowedIP, OntEvent, OltSyslogMessage, OntSnapshot, SchedulerConfig, LtTravadaConfig, TelegramBotConfig, TelegramUsuario, Concentrador, PppoeEvento, Cto, ClienteFibraIxc, CtoInferencia, Vistoria, VistoriaPorta, CorrecaoIxc
+from olt.models import ONU, Olt, OltUsers, PlacaOnu, AllowedIP, OntEvent, OltSyslogMessage, OntSnapshot, SchedulerConfig, LtTravadaConfig, TelegramBotConfig, TelegramUsuario, Concentrador, PppoeEvento, AlteracaoLoginIxc, Cto, ClienteFibraIxc, CtoInferencia, Vistoria, VistoriaPorta, CorrecaoIxc
 from olt.utils import olt_connector
 
 
@@ -282,6 +282,20 @@ class PppoeEventoAdmin(admin.ModelAdmin):
     list_filter = ('tipo', 'categoria', 'concentrador')
     search_fields = ('username', 'ip', 'mac')
     date_hierarchy = 'ocorrido_em'
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@register(AlteracaoLoginIxc)
+class AlteracaoLoginIxcAdmin(admin.ModelAdmin):
+    """Auditoria das alterações em logins do IXC (zerar MAC). Só leitura; senhas mascaradas."""
+    list_display = ('criado_em', 'login', 'campo', 'valor_antes', 'status', 'usuario')
+    list_filter = ('status', 'campo')
+    search_fields = ('login', 'valor_antes', 'usuario')
 
     def has_add_permission(self, request):
         return False

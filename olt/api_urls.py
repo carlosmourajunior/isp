@@ -102,6 +102,9 @@ urlpatterns = [
     path('pppoe/resumo/', pppoe_views.pppoe_resumo, name='pppoe_resumo'),
     path('pppoe/reincidentes/', pppoe_views.pppoe_reincidentes, name='pppoe_reincidentes'),
     path('pppoe/cliente/<str:login>/', pppoe_views.pppoe_cliente, name='pppoe_cliente'),
+    path('pppoe/cliente/<str:login>/zerar-mac/', pppoe_views.pppoe_zerar_mac, name='pppoe_zerar_mac'),
+    path('pppoe/cliente/<str:login>/consultar-ixc/', pppoe_views.pppoe_consultar_ixc, name='pppoe_consultar_ixc'),
+    path('pppoe/cliente/<str:login>/ler-sinal/', pppoe_views.pppoe_ler_sinal, name='pppoe_ler_sinal'),
 
     # Vistoria de CTO em campo (olt/vistoria_views.py)
     path('vistorias/', vistoria_views.vistoria_list, name='vistoria_list'),

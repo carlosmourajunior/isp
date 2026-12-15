@@ -6,8 +6,8 @@ from datetime import datetime, timedelta, timezone as dt_tz
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from django.contrib.auth.models import User
-from django.test import TestCase
+from django.contrib.auth.models import Permission, User
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from rest_framework.test import APITestCase
 
@@ -421,6 +421,11 @@ class AnaliseTests(APITestCase):
                                                       vinculado=True, status_contrato='A', status_internet='A')
         self.agora = datetime.now(UTC)
         self.OntEvent = OntEvent
+        # Por padrão o IXC "não responde": estes testes cobrem o fallback pela última sincronização.
+        # O IXC ao vivo está em IxcAoVivoTests.
+        patcher = mock.patch('olt.ixc_situacao.situacao_login', side_effect=RuntimeError('IXC fora'))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _quedas(self, n, categoria='cliente_encerrou', motivo='Receive LCP terminate request from user after IPCP negotiation.',
                 duracao_s=204, tipo='desconexao', login='brazcandido'):
@@ -490,3 +495,117 @@ class AnaliseTests(APITestCase):
         d = self.client.get(reverse('api:pppoe_reincidentes')).data
         self.assertEqual([i['login'] for i in d['itens']], ['brazcandido'])
         self.assertEqual(d['itens'][0]['conclusao'], 'Roteador reconectando sozinho')
+
+
+CACHES_TESTE = {
+    'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache', 'LOCATION': 'padrao'},
+    'throttle': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache', 'LOCATION': 'pppoe'},
+}
+
+
+def ixc_responde(ativo='S', status='A', status_internet='A', existe=True):
+    """_ixc_buscar falso: radusuarios (login) e cliente_contrato (contrato)."""
+    def buscar(recurso, campo, valor):
+        if recurso == 'radusuarios':
+            return [{'id': '4296', 'login': valor, 'ativo': ativo, 'id_contrato': '4412', 'senha': 'x'}] if existe else []
+        if recurso == 'cliente_contrato':
+            return [{'id': '4412', 'status': status, 'status_internet': status_internet}]
+        return []
+    return mock.patch('olt.ixc_situacao._ixc_buscar', side_effect=buscar)
+
+
+@override_settings(CACHES=CACHES_TESTE)
+class IxcAoVivoTests(APITestCase):
+    """O IXC consultado na hora pelo login manda na conclusão - mesmo com a cópia local dizendo 'ativo'."""
+
+    def setUp(self):
+        from django.core.cache import caches
+        from olt.models import ONU, Olt
+
+        caches['throttle'].clear()
+        self.user = User.objects.create_user('carlos', password='x')
+        self.client.force_authenticate(self.user)
+        self.c = Concentrador.objects.create(name='NE', host='h', username='u', password='x')
+        self.olt = Olt.objects.create(name='OLT Borda da Mata', host='10.0.0.1', username='u', password='p')
+        self.onu = ONU.objects.create(olt=self.olt, pon='1/1/1/12', position=5, serial='TPLGCEFF5F78', mac='m',
+                                      oper_state='up', desc1='', desc2='', ont_rx_sig=-20.5)
+        # Cópia local DESATUALIZADA: ainda ativo.
+        ClienteFibraIxc.objects.create(mac='TPLGCEFF5F78', nome='Braz Candido', login='brazcandido',
+                                       vinculado=True, status_contrato='A', status_internet='A')
+        agora = datetime.now(UTC)
+        for i in range(9):  # sessões de 3m24s, o roteador encerrando (o caso real)
+            fim = agora - timedelta(minutes=3.4 * i)
+            PppoeEvento.objects.create(concentrador=self.c, tipo='desconexao', username='brazcandido', mac='74fe-ceff-5f7b',
+                                       ip='10.66.1.150', vlan='2013', login_em=fim - timedelta(seconds=204), ocorrido_em=fim,
+                                       motivo='Receive LCP terminate request from user after IPCP negotiation.',
+                                       categoria='cliente_encerrou')
+
+    def _analise(self):
+        return self.client.get(reverse('api:pppoe_cliente', kwargs={'login': 'brazcandido'})).data
+
+    def test_bloqueio_no_ixc_explica_o_loop(self):
+        with ixc_responde(status_internet='FA'):
+            a = self._analise()
+        self.assertEqual(a['conclusao'], 'Bloqueado no IXC: Financeiro em atraso')
+        self.assertIn('consequência do bloqueio', a['achados'][0]['detalhe'])
+        # Com o bloqueio explicando, não sugere "roteador reconectando sozinho".
+        self.assertNotIn('Roteador reconectando sozinho', [x['titulo'] for x in a['achados']])
+        self.assertEqual(a['cliente']['situacao'], 'Financeiro em atraso')
+
+    def test_login_desativado(self):
+        with ixc_responde(ativo='N'):
+            self.assertEqual(self._analise()['conclusao'], 'IXC: Login desativado no IXC')
+
+    def test_login_inexistente(self):
+        with ixc_responde(existe=False):
+            self.assertEqual(self._analise()['conclusao'], 'IXC: Login não existe no IXC')
+
+    def test_ativo_no_ixc_segue_para_o_roteador(self):
+        with ixc_responde():
+            a = self._analise()
+        self.assertEqual(a['conclusao'], 'Roteador reconectando sozinho')
+        self.assertTrue(any(x['titulo'] == 'IXC: contrato e internet ativos' and 'Consultado no IXC' in x['detalhe']
+                            for x in a['achados']))
+
+    def test_ixc_fora_usa_a_sincronizacao_e_avisa(self):
+        with mock.patch('olt.ixc_situacao._ixc_buscar', side_effect=OSError('timeout')):
+            a = self._analise()
+        titulos = [x['titulo'] for x in a['achados']]
+        self.assertIn('O IXC não respondeu agora', titulos)
+        self.assertIn('IXC: contrato e internet ativos', titulos)
+
+    def test_cache_e_consultar_agora(self):
+        with ixc_responde() as buscar:
+            self._analise()
+            self._analise()
+            self.assertEqual(buscar.call_count, 2)  # 1 login + 1 contrato; a 2ª análise veio do cache
+        with ixc_responde(status_internet='CM'):
+            self.assertEqual(self._analise()['conclusao'], 'Roteador reconectando sozinho')  # ainda o cache
+            r = self.client.post(reverse('api:pppoe_consultar_ixc', kwargs={'login': 'brazcandido'}))
+        self.assertEqual(r.data['conclusao'], 'Bloqueado no IXC: Bloqueio manual')
+
+    def test_ler_sinal_exige_operador_e_nao_depende_de_ip_interno(self):
+        url = reverse('api:pppoe_ler_sinal', kwargs={'login': 'brazcandido'})
+        with mock.patch('olt.onu_atualizar_views._da_olt', return_value=(self.onu, ['Status lido da OLT'])) as da_olt, \
+                ixc_responde():
+            self.assertEqual(self.client.post(url).status_code, 403)
+            da_olt.assert_not_called()
+            self.user.user_permissions.add(Permission.objects.get(codename='operar_olt'))
+            self.user = User.objects.get(pk=self.user.pk)
+            self.client.force_authenticate(self.user)
+            # IP liberado na lista de IPs, mas externo (acesso pelo subdomínio).
+            with mock.patch('isp.middleware.IPWhitelistMiddleware.is_ip_allowed', return_value=True):
+                r = self.client.post(url, REMOTE_ADDR='200.200.200.200')
+                # O endpoint antigo, com @frontend_only, recusa esse mesmo acesso - era o erro da tela.
+                antigo = self.client.post(reverse('api:onu_atualizar', kwargs={'pk': self.onu.pk}), {'fonte': 'ixc'},
+                                          REMOTE_ADDR='200.200.200.200')
+        self.assertEqual(antigo.status_code, 403)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['mensagens'], ['Status lido da OLT'])
+        self.assertEqual(r.data['analise']['onu']['serial'], 'TPLGCEFF5F78')
+
+    def test_ler_sinal_sem_onu(self):
+        self.user.user_permissions.add(Permission.objects.get(codename='operar_olt'))
+        self.client.force_authenticate(User.objects.get(pk=self.user.pk))
+        r = self.client.post(reverse('api:pppoe_ler_sinal', kwargs={'login': 'ninguem'}))
+        self.assertEqual(r.status_code, 404)
