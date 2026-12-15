@@ -5,13 +5,14 @@ Fonte: o próprio NE8000, por SSH (só leitura), a cada minuto quando a coleta e
 (Admin > Concentradores PPPoE). Falhas de login muitas vezes nem chegam ao RADIUS/IXC
 (negociação PPP, IPv6, RADIUS sem resposta) - por isso a fonte é o BRAS e não o IXC.
 
-    display aaa offline-record      time HH:MM:SS HH:MM:SS nop
-    display aaa online-fail-record  time HH:MM:SS HH:MM:SS nop
+    display aaa offline-record      time HH:MM:SS HH:MM:SS
+    display aaa online-fail-record  time HH:MM:SS HH:MM:SS
 
 A saída são blocos "Campo : Valor" separados por tracejado. `time` só aceita hora (sem data,
 no relógio do equipamento): uma janela que cruza a meia-noite vira duas consultas, e registros
 repetidos (janelas sobrepostas, ou o mesmo horário de outro dia) caem na constraint única.
-`nop` pula a pergunta [Y/N] - se o equipamento perguntar mesmo assim, a coleta responde.
+O NE8000 da VIA01 não aceita `nop` junto com `time` ("Too many parameters"), então a coleta
+responde 'y' a cada [Y/N] que ele pergunta entre os registros.
 
 Fluxo: scheduler (a cada minuto) -> tick() enfileira coletar_task no RQ -> SSH -> parse ->
 classificar -> PppoeEvento. A tela /pppoe lê pelos endpoints em olt/pppoe_views.py.
@@ -38,6 +39,7 @@ PROMPT_RE = r'(\[Y/N\]:\s*$|<[^<>\r\n]+>\s*$)'
 CAMPOS = {
     'user name': 'username',
     'domain name': 'dominio',
+    'user access type': 'tipo_acesso',
     'user mac': 'mac',
     'user interface': 'interface',
     'user access interface': 'interface',
@@ -115,6 +117,12 @@ CATEGORIAS = {
                        'A negociação PPP (LCP/autenticação/IPCP) não completou: roteador do cliente, VLAN ou MTU.'),
     'interface': ('Porta/interface caiu', 'critico',
                   'A interface de acesso no NE8000 caiu: afeta todos os clientes daquela VLAN/porta.'),
+    'redisca': ('Roteador reconectou sem encerrar', 'aviso',
+                'O roteador pediu uma nova conexão (PADR) com a sessão ainda ativa: reiniciou de repente '
+                '(travamento, queda rápida de energia só no roteador) ou há dois equipamentos usando o mesmo login.'),
+    'gerencia': ('Sessão de gerência (não é cliente)', 'info',
+                 'Acesso administrativo ao NE8000 (ex.: o IXC conectando para consultar/derrubar usuários). '
+                 'Não é PPPoE de cliente - fica escondido por padrão.'),
     'outro': ('Outro motivo', 'aviso', 'Motivo não mapeado ainda - ver o texto original do NE8000.'),
 }
 
@@ -123,6 +131,7 @@ REGRAS = [
     ('ipv6', r'ipv6|dhcpv6|managed flag|\bnd\b'),
     ('radius', r'radius.*(no response|not respond|timeout|time out|down|unreachable)|no response.*radius|server.*(no response|down)'),
     ('autenticacao', r'reject|password|authen\w* (fail|reject)|auth\w* fail|user (is )?(block|disable|not exist)|account.*(block|disable)'),
+    ('redisca', r'padr.*online|while user online'),
     ('cliente_encerrou', r'terminate request from user|user request|lcp terminate.*user|padt.*user|user.*padt'),
     ('perda_link', r'echo|keepalive|lost|carrier'),
     ('limite', r'limit|already online|same user|exceed|max.*user'),
@@ -134,7 +143,14 @@ REGRAS = [
 ]
 
 
-def classificar(motivo):
+# Tipos de acesso de cliente; o resto (Telnet, SSH, Admin...) é sessão de gerência no NE8000.
+ACESSO_CLIENTE = ('pppoe', 'pppoa', 'ipoe', 'l2tp', 'dhcp')
+
+
+def classificar(motivo, tipo_acesso=''):
+    acesso = (tipo_acesso or '').strip().lower()
+    if acesso and not acesso.startswith(ACESSO_CLIENTE):
+        return 'gerencia'
     texto = (motivo or '').lower()
     for categoria, padrao in REGRAS:
         if re.search(padrao, texto):
@@ -163,7 +179,8 @@ def para_eventos(concentrador, registros, tipo):
             dominio=r.get('dominio', '')[:50], mac=r.get('mac', '')[:20], interface=r.get('interface', '')[:60],
             vlan=_vlan(r.get('vlan'))[:20], ip=r.get('ip', '')[:45], ipv6_prefixo=r.get('ipv6_prefixo', '')[:60],
             ipv6_pd=r.get('ipv6_pd', '')[:60], login_em=login_em, ocorrido_em=ocorrido,
-            motivo=r.get('motivo', '')[:255], categoria=classificar(r.get('motivo')),
+            tipo_acesso=r.get('tipo_acesso', '')[:20],
+            motivo=r.get('motivo', '')[:255], categoria=classificar(r.get('motivo'), r.get('tipo_acesso')),
         ))
     return eventos
 
@@ -192,6 +209,25 @@ def calcular_janela(concentrador, agora):
 
 # --- SSH ----------------------------------------------------------------------------------------
 
+class ErroColeta(Exception):
+    """Erro com mensagem própria, segura para mostrar na tela (sem detalhe interno)."""
+
+
+def mensagem_de_erro(e):
+    """Exceção da coleta -> texto curto para o admin/tela, sem expor detalhes internos."""
+    from netmiko.exceptions import NetmikoAuthenticationException, NetmikoTimeoutException
+
+    if isinstance(e, ErroColeta):
+        return str(e)
+    if isinstance(e, NetmikoAuthenticationException):
+        return "Falha de autenticação SSH: confira usuário e senha do concentrador"
+    if isinstance(e, (NetmikoTimeoutException, TimeoutError)):
+        return "O concentrador não respondeu (timeout de SSH): confira IP, porta e acesso de rede"
+    if isinstance(e, (ConnectionError, OSError)):
+        return "Não foi possível conectar no concentrador: confira IP, porta e acesso de rede"
+    return "Erro interno na coleta: ver o log do rq_worker"
+
+
 def conectar(concentrador):
     from netmiko import ConnectHandler
 
@@ -214,13 +250,14 @@ def executar(conexao, comando):
     return '\n'.join(partes)
 
 
+def comando(base, hora_ini, hora_fim):
+    return f'{base} time {hora_ini} {hora_fim}'
+
+
 def ler_registros(conexao, base, hora_ini, hora_fim):
-    saida = executar(conexao, f'{base} time {hora_ini} {hora_fim} nop')
+    saida = executar(conexao, comando(base, hora_ini, hora_fim))
     if re.search(r'^\s*Error:', saida, re.MULTILINE):
-        # Versão que não aceita `nop` depois do `time`: sem ele, responde o [Y/N].
-        saida = executar(conexao, f'{base} time {hora_ini} {hora_fim}')
-        if re.search(r'^\s*Error:', saida, re.MULTILINE):
-            raise RuntimeError(f"O NE8000 recusou '{base} time ...': {saida.strip().splitlines()[-1][:150]}")
+        raise ErroColeta(f"O NE8000 recusou o comando '{base} time ...'")
     return parse_registros(saida)
 
 
@@ -267,9 +304,9 @@ def coletar_task(concentrador_id):
     try:
         novos, lidos = coletar(concentrador, agora)
         concentrador.ultimo_resultado = f"OK: {novos} novos de {lidos} lidos"
-    except Exception:
+    except Exception as e:
         logger.exception(f"PPPoE: coleta do {concentrador.name} falhou")
-        concentrador.ultimo_resultado = "Erro interno na coleta. Verifique os logs do servidor."[:255]
+        concentrador.ultimo_resultado = f"Erro: {mensagem_de_erro(e)}"[:255]
     concentrador.ultima_coleta_em = agora
     concentrador.save(update_fields=['ultima_coleta_ate', 'ultima_coleta_em', 'ultimo_resultado'])
     return concentrador.ultimo_resultado

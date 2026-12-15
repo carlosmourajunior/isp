@@ -17,6 +17,7 @@ const MAX_LINHAS = 3000 // memória do navegador: descarta as mais antigas da te
 const CATEGORIAS = [
   { value: 'cliente_encerrou', label: 'Roteador do cliente encerrou' },
   { value: 'perda_link', label: 'Perdeu contato com o cliente' },
+  { value: 'redisca', label: 'Roteador reconectou sem encerrar' },
   { value: 'ipv6', label: 'IPv6 não negociado' },
   { value: 'autenticacao', label: 'Login recusado' },
   { value: 'radius', label: 'RADIUS não respondeu' },
@@ -27,6 +28,7 @@ const CATEGORIAS = [
   { value: 'tempo', label: 'Tempo de sessão/ociosidade' },
   { value: 'interface', label: 'Porta/interface caiu' },
   { value: 'outro', label: 'Outro motivo' },
+  { value: 'gerencia', label: 'Sessões de gerência (não é cliente)' },
 ]
 
 // Mesma grade no cabeçalho e nas linhas (classe literal para o Tailwind enxergar).
@@ -244,14 +246,20 @@ export function PppoeLogPage() {
             <span className="ml-auto flex flex-wrap items-center gap-1">
               <Repeat className="size-3.5 text-amber-600" />
               <span className="text-muted-foreground">Em loop ({r.loop_janela_min} min):</span>
-              {r.em_loop.slice(0, 6).map((l) => (
+              {r.em_loop.slice(0, 8).map((l) => (
                 <button
-                  key={l.username}
-                  className="rounded border border-amber-500/40 px-1.5 font-data text-amber-700 dark:text-amber-400"
-                  title={l.cliente}
+                  key={`${l.username}-${l.tipo}`}
+                  className={cn(
+                    'rounded border px-1.5 font-data',
+                    l.tipo === 'falha'
+                      ? 'border-red-500/40 text-red-600 dark:text-red-400'
+                      : 'border-amber-500/40 text-amber-700 dark:text-amber-400',
+                  )}
+                  title={`${l.cliente ? l.cliente + ' - ' : ''}${l.tipo === 'falha' ? 'login falhou' : 'caiu'} ${l.quedas}× em ${r.loop_janela_min} min`}
                   onClick={() => setBusca(l.username)}
                 >
                   {l.username} ×{l.quedas}
+                  {l.tipo === 'falha' && ' falhas'}
                 </button>
               ))}
             </span>
@@ -331,7 +339,10 @@ export function PppoeLogPage() {
                     {e.username}
                   </button>
                   {e.em_loop >= 3 && (
-                    <span className="ml-1 text-amber-600" title={`Caiu ${e.em_loop}× em 30 min`}>
+                    <span
+                      className={cn('ml-1', e.tipo === 'falha' ? 'text-red-600' : 'text-amber-600')}
+                      title={`${e.tipo === 'falha' ? 'Login falhou' : 'Caiu'} ${e.em_loop}× em 30 min`}
+                    >
                       🔁×{e.em_loop}
                     </span>
                   )}
@@ -358,7 +369,7 @@ export function PppoeLogPage() {
                   <p>
                     <span className="text-muted-foreground">Interface:</span>{' '}
                     <span className="font-data">
-                      {e.interface} ({e.concentrador})
+                      {e.interface} ({e.concentrador}{e.tipo_acesso ? `, ${e.tipo_acesso}` : ''})
                     </span>
                   </p>
                   {e.login_em && (

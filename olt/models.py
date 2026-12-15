@@ -684,6 +684,7 @@ class PppoeEvento(models.Model):
     tipo = models.CharField(max_length=12, choices=TIPO_CHOICES)
     username = models.CharField(max_length=100, db_index=True)
     dominio = models.CharField(max_length=50, blank=True, default='')
+    tipo_acesso = models.CharField(max_length=20, blank=True, default='', verbose_name="Tipo de acesso (PPPoE, Telnet...)")
     mac = models.CharField(max_length=20, blank=True, default='', db_index=True)
     interface = models.CharField(max_length=60, blank=True, default='')
     vlan = models.CharField(max_length=20, blank=True, default='')

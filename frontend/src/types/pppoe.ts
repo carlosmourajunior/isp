@@ -9,6 +9,7 @@ export interface EventoPppoe {
   username: string
   cliente: string
   dominio: string
+  tipo_acesso: string
   mac: string
   ip: string
   ipv6_prefixo: string
@@ -36,7 +37,7 @@ export interface ResumoPppoe {
   falhas: number
   desconexoes: number
   por_categoria: { categoria: string; rotulo: string; gravidade: Gravidade; acao: string; quantidade: number }[]
-  em_loop: { username: string; cliente: string; quedas: number }[]
+  em_loop: { username: string; tipo: 'desconexao' | 'falha'; cliente: string; quedas: number }[]
   loop_janela_min: number
   concentradores: {
     id: number
