@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { RefreshCw, RotateCw, Search, X } from 'lucide-react'
+import { Eraser, RefreshCw, RotateCw, Search, X } from 'lucide-react'
 import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { useToast } from '@/lib/toast'
@@ -11,7 +11,7 @@ import { useResetLote } from '@/hooks/useResetLote'
 import type { AnaliseCliente, NivelAchado } from '@/types/pppoe'
 
 // Segunda análise de um login PPPoE (olt/pppoe_analise.py) com as ações do técnico:
-// ler o sinal na OLT agora, atualizar do IXC agora e reiniciar a ONU.
+// ler o sinal na OLT agora, atualizar do IXC agora, reiniciar a ONU e zerar o MAC do login no IXC.
 const COR: Record<NivelAchado, string> = {
   critico: 'border-red-500/50 bg-red-500/10 text-red-700 dark:text-red-300',
   aviso: 'border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-300',
@@ -38,6 +38,7 @@ export function AnaliseClienteDrawer({
   const toast = useToast()
   const qc = useQueryClient()
   const [confirmarReset, setConfirmarReset] = useState(false)
+  const [confirmarZerarMac, setConfirmarZerarMac] = useState(false)
   const lote = useResetLote()
 
   const analise = useQuery({
@@ -54,6 +55,24 @@ export function AnaliseClienteDrawer({
       qc.invalidateQueries({ queryKey: ['pppoe-cliente', login] })
     },
     onError: (err) => toast.error('Não foi possível atualizar', motivoDoErro(err)),
+  })
+
+  const zerarMac = useMutation({
+    mutationFn: async () =>
+      (
+        await api.post<{ status: 'ok' | 'alerta' | 'erro'; mensagem: string; mac_antes: string }>(
+          `/pppoe/cliente/${encodeURIComponent(login)}/zerar-mac/`,
+        )
+      ).data,
+    onSuccess: (d) => {
+      if (d.status === 'ok') toast.success('MAC zerado no IXC', d.mensagem)
+      else toast.error('MAC zerado, mas confira no IXC', d.mensagem)
+    },
+    onError: (err) => {
+      const data = (err as { response?: { data?: { mensagem?: string } } })?.response?.data
+      toast.error('Não foi possível zerar o MAC', data?.mensagem ?? motivoDoErro(err))
+    },
+    onSettled: () => setConfirmarZerarMac(false),
   })
 
   const resultadoReset = lote.status?.resultados[0]
@@ -181,6 +200,15 @@ export function AnaliseClienteDrawer({
               >
                 <RotateCw className="size-4" /> Reiniciar ONU
               </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={zerarMac.isPending}
+                onClick={() => setConfirmarZerarMac(true)}
+                title="Apaga o MAC vinculado a este login no IXC (troca de roteador)"
+              >
+                <Eraser className="size-4" /> Zerar MAC no IXC
+              </Button>
               <Button size="sm" variant="ghost" onClick={() => onFiltrar(login)}>
                 <Search className="size-4" /> Ver no log
               </Button>
@@ -188,6 +216,26 @@ export function AnaliseClienteDrawer({
           </div>
         )}
       </aside>
+
+      <ConfirmDialog
+        open={confirmarZerarMac}
+        title={`Zerar o MAC do login ${login} no IXC?`}
+        description={
+          <>
+            Apaga o MAC vinculado ao login (o mesmo que o botão "zerar MAC" do IXC). O próximo equipamento que
+            conectar com esse login fica vinculado - use quando o cliente trocou de roteador.
+            {a?.quedas.ultimo_mac && (
+              <span className="mt-1 block">
+                Último MAC visto no NE8000: <span className="font-data">{a.quedas.ultimo_mac}</span>
+              </span>
+            )}
+          </>
+        }
+        confirmLabel="Zerar MAC"
+        isLoading={zerarMac.isPending}
+        onCancel={() => setConfirmarZerarMac(false)}
+        onConfirm={() => zerarMac.mutate()}
+      />
 
       <ConfirmDialog
         open={confirmarReset}

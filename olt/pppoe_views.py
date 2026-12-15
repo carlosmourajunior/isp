@@ -13,20 +13,30 @@ Endpoints da tela "Log PPPoE" (estilo log do Winbox). Só leem o Postgres - a co
         Logins que caíram (ou falharam) mais de 5 vezes, já com a segunda análise (olt/pppoe_analise.py).
     GET /api/pppoe/cliente/<login>/?minutos=30
         Segunda análise de um login: IXC, sinal da ONU, eventos da ONU na OLT e padrão das quedas.
+    POST /api/pppoe/cliente/<login>/zerar-mac/
+        Apaga o MAC vinculado ao login no IXC (olt/ixc_login.py). Escrita no IXC: desligada por
+        padrão (IXC_PERMITIR_ESCRITA), só staff/superuser ou permissão 'olt.zerar_mac_ixc'.
+        -> 200 {status: ok|alerta, mensagem, mac_antes} | 403 sem permissão/escrita desligada
+           | 502 {status: erro, mensagem}
 """
+import logging
 import re
 from collections import Counter
 from datetime import timedelta
 
 from django.db.models import Count, Q
 from django.utils import timezone
+from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from . import pppoe_analise
+from . import ixc_login, pppoe_analise
 from .models import ClienteFibraIxc, Concentrador, PppoeEvento
 from .pppoe import CATEGORIAS, descricao_categoria
+from .security import get_client_ip
+
+audit_logger = logging.getLogger('olt.user_activity')
 
 LIMITE_PADRAO = 300
 LIMITE_MAXIMO = 1000
@@ -209,3 +219,23 @@ def pppoe_reincidentes(request):
         })
     itens.sort(key=lambda i: (pppoe_analise.ORDEM_NIVEL.get(i['nivel'], 9), -(i['desconexoes'] + i['falhas'])))
     return Response({'minutos': minutos, 'reincidente_min': pppoe_analise.REINCIDENTE_MIN, 'itens': itens})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def pppoe_zerar_mac(request, login):
+    user = request.user
+    if not (user.is_staff or user.is_superuser or user.has_perm('olt.zerar_mac_ixc')):
+        return Response({'error': 'Sem permissão para zerar MAC no IXC (permissão "Pode zerar o MAC...").'},
+                        status=status.HTTP_403_FORBIDDEN)
+    try:
+        alteracao = ixc_login.zerar_mac(login, user.username)
+    except ixc_login.EscritaDesligada as e:
+        return Response({'error': str(e)}, status=status.HTTP_403_FORBIDDEN)
+    audit_logger.info(
+        f"AUDIT: acao=zerar_mac_ixc login={login} mac_antes={alteracao.valor_antes or '-'} "
+        f"resultado={alteracao.status} user={user.username} user_id={user.pk} ip={get_client_ip(request)}"
+    )
+    codigo = status.HTTP_502_BAD_GATEWAY if alteracao.status == 'erro' else status.HTTP_200_OK
+    return Response({'status': alteracao.status, 'mensagem': alteracao.mensagem, 'mac_antes': alteracao.valor_antes},
+                    status=codigo)

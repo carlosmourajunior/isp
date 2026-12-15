@@ -719,6 +719,37 @@ class PppoeEvento(models.Model):
         return f"{self.username} {self.tipo} {self.ocorrido_em:%d/%m %H:%M}"
 
 
+
+class AlteracaoLoginIxc(models.Model):
+    """Alteração num login PPPoE do IXC (radusuarios) feita pelo sistema - hoje: zerar o MAC.
+    Guarda antes/depois para auditoria COM AS SENHAS MASCARADAS (o registro do IXC traz a senha
+    PPPoE do cliente). Ver olt/ixc_login.py."""
+
+    STATUS_CHOICES = [('ok', 'Aplicada'), ('alerta', 'Aplicada, mas outros campos mudaram'), ('erro', 'Falhou')]
+
+    login = models.CharField(max_length=100, db_index=True)
+    ixc_registro_id = models.CharField(max_length=50, blank=True, default='', verbose_name="ID em radusuarios")
+    campo = models.CharField(max_length=50, default='mac')
+    valor_antes = models.CharField(max_length=255, blank=True, default='')
+    valor_depois = models.CharField(max_length=255, blank=True, default='')
+    usuario = models.CharField(max_length=150)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES)
+    mensagem = models.TextField(blank=True, default='')
+    registro_antes = models.JSONField(default=dict, blank=True)
+    registro_depois = models.JSONField(default=dict, blank=True)
+    outros_campos_alterados = models.JSONField(default=list, blank=True)
+    criado_em = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Alteração de login no IXC"
+        verbose_name_plural = "Alterações de login no IXC"
+        ordering = ['-criado_em']
+        permissions = [('zerar_mac_ixc', 'Pode zerar o MAC de um login PPPoE no IXC')]
+
+    def __str__(self):
+        return f"{self.login}: {self.campo} {self.valor_antes or '-'} -> {self.valor_depois or '-'} ({self.status})"
+
+
 class Cto(models.Model):
     """Caixa de atendimento (CTO). Base: cadastro do IXC (rad_caixa_ftth),
     enriquecido com o projeto da rede (KMZ): ramal, portas e splitter. Caixas

@@ -49,6 +49,13 @@ slots, alertas de sinal, disparo de sincronizações (RQ background jobs) e cada
   inteiro e devolve inteiro com um campo trocado, relê e compara, e grava tudo em
   `CorrecaoIxc` (registro antes/depois). Qualquer outra escrita no IXC deve seguir o mesmo
   padrão e ser combinada com o usuário antes.
+- **Zerar MAC do login PPPoE no IXC** (segunda escrita, combinada em 15/12/2026):
+  [olt/ixc_login.py](olt/ixc_login.py), `POST /api/pppoe/cliente/<login>/zerar-mac/`. Mesmo
+  padrão (IXC_PERMITIR_ESCRITA, lê inteiro, troca só `radusuarios.mac` por vazio, relê e
+  compara), mas só staff/superuser ou a permissão `olt.zerar_mac_ixc`; o registro do login traz
+  a senha PPPoE do cliente, então antes/depois são gravados em `AlteracaoLoginIxc` **com as
+  senhas mascaradas** (a senha só trafega no PUT), e campos de sessão (online, IP,
+  contadores...) não contam como mudança indevida.
 - **Syslog das OLTs**: container `syslog_collector` (`manage.py run_syslog_collector`), UDP
   5140 — grava `OltSyslogMessage` e `OntEvent` (base da inferência de ocupação de CTO).
 - **Detector de LT travada**: [olt/lt_travada.py](olt/lt_travada.py), roda a cada minuto no
