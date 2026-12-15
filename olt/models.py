@@ -657,6 +657,11 @@ class Concentrador(models.Model):
         help_text="O NE8000 registra os horários nesse fuso (o da VIA01 está em UTC).",
     )
     coleta_ativa = models.BooleanField(default=False, verbose_name="Coleta ligada")
+    intervalo_minutos = models.PositiveSmallIntegerField(
+        default=1, choices=[(1, 'A cada 1 minuto'), (2, 'A cada 2 minutos'), (5, 'A cada 5 minutos')],
+        verbose_name="Período da coleta",
+        help_text="Cada coleta abre uma sessão SSH no NE8000 (só leitura). Período maior = menos sessões.",
+    )
     ultima_coleta_ate = models.DateTimeField(null=True, blank=True, verbose_name="Coletado até")
     ultima_coleta_em = models.DateTimeField(null=True, blank=True, verbose_name="Última coleta")
     ultimo_resultado = models.CharField(max_length=255, blank=True, default='', verbose_name="Resultado da última coleta")

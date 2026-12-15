@@ -9,6 +9,10 @@ Endpoints da tela "Log PPPoE" (estilo log do Winbox). Só leem o Postgres - a co
         Resposta: {"itens": [...] em ordem cronológica, "maior_id", "menor_id"}
     GET /api/pppoe/resumo/?minutos=15
         Contagem por categoria na janela, logins reconectando em loop e situação da coleta.
+    GET /api/pppoe/reincidentes/?minutos=30
+        Logins que caíram (ou falharam) mais de 5 vezes, já com a segunda análise (olt/pppoe_analise.py).
+    GET /api/pppoe/cliente/<login>/?minutos=30
+        Segunda análise de um login: IXC, sinal da ONU, eventos da ONU na OLT e padrão das quedas.
 """
 import re
 from collections import Counter
@@ -20,6 +24,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from . import pppoe_analise
 from .models import ClienteFibraIxc, Concentrador, PppoeEvento
 from .pppoe import CATEGORIAS, descricao_categoria
 
@@ -170,3 +175,37 @@ def pppoe_resumo(request):
             for c in Concentrador.objects.all()
         ],
     })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def pppoe_cliente(request, login):
+    minutos = min(max(_int(request.query_params.get('minutos'), pppoe_analise.JANELA_PADRAO_MIN), 5), 24 * 60)
+    return Response(pppoe_analise.analisar(login, minutos))
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def pppoe_reincidentes(request):
+    minutos = min(max(_int(request.query_params.get('minutos'), pppoe_analise.JANELA_PADRAO_MIN), 5), 24 * 60)
+    desde = timezone.now() - timedelta(minutes=minutos)
+    logins = (
+        PppoeEvento.objects.filter(ocorrido_em__gte=desde,
+                                   tipo__in=[PppoeEvento.TIPO_DESCONEXAO, PppoeEvento.TIPO_FALHA])
+        .exclude(categoria='gerencia')
+        .values('username', 'tipo').annotate(n=Count('id')).filter(n__gte=pppoe_analise.REINCIDENTE_MIN)
+        .values_list('username', flat=True)
+    )
+    itens = []
+    for login in sorted(set(logins))[:50]:  # limite de sanidade: cada análise faz algumas consultas
+        a = pppoe_analise.analisar(login, minutos)
+        itens.append({
+            'login': login,
+            'cliente': a['cliente']['nome'] if a['cliente'] else '',
+            'desconexoes': a['quedas']['desconexoes'],
+            'falhas': a['quedas']['falhas'],
+            'conclusao': a['conclusao'],
+            'nivel': a['achados'][0]['nivel'] if a['achados'] else 'info',
+        })
+    itens.sort(key=lambda i: (pppoe_analise.ORDEM_NIVEL.get(i['nivel'], 9), -(i['desconexoes'] + i['falhas'])))
+    return Response({'minutos': minutos, 'reincidente_min': pppoe_analise.REINCIDENTE_MIN, 'itens': itens})

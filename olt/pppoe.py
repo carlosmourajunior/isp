@@ -358,9 +358,9 @@ def coletar_task(concentrador_id):
     return concentrador.ultimo_resultado
 
 
-def tick():
-    """Chamado a cada minuto pelo scheduler: enfileira uma coleta por concentrador ligado,
-    se a anterior já terminou (SSH lento não empilha coletas)."""
+def tick(agora=None):
+    """Chamado a cada minuto pelo scheduler: enfileira uma coleta por concentrador ligado, quando
+    já passou o período dele (1, 2 ou 5 min) e a anterior terminou (SSH lento não empilha coletas)."""
     from django_rq import get_queue
 
     from .auto_update import pending_job_ids
@@ -368,8 +368,13 @@ def tick():
 
     fila = get_queue('default')
     enfileirados = 0
+    agora = agora or timezone.now()
     for concentrador in Concentrador.objects.filter(coleta_ativa=True):
         if concentrador.ultimo_job_id and pending_job_ids(fila, [concentrador.ultimo_job_id]):
+            continue
+        # Folga de 15 s: o scheduler acorda a cada ~60 s e não pode "perder" um período por segundos.
+        periodo = timedelta(minutes=concentrador.intervalo_minutos or 1) - timedelta(seconds=15)
+        if concentrador.ultima_coleta_em and agora - concentrador.ultima_coleta_em < periodo:
             continue
         # Folga para a volta de um apagão: centenas de conexões, cada uma com um [Y/N].
         job = fila.enqueue(coletar_task, concentrador.id, job_timeout=900)

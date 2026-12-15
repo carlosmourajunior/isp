@@ -48,3 +48,42 @@ export interface ResumoPppoe {
     ultimo_resultado: string
   }[]
 }
+
+export type NivelAchado = 'critico' | 'aviso' | 'info' | 'ok'
+
+export interface AnaliseCliente {
+  login: string
+  minutos: number
+  reincidente: boolean
+  reincidente_min: number
+  conclusao: string
+  achados: { nivel: NivelAchado; titulo: string; detalhe: string }[]
+  quedas: {
+    desconexoes: number
+    conexoes: number
+    falhas: number
+    sessao_mediana_s: number | null
+    por_motivo: { categoria: string; rotulo: string; gravidade: Gravidade; quantidade: number }[]
+    ultimo_ip: string
+    ultimo_mac: string
+  }
+  cliente: { nome: string; id_contrato: string; situacao: string } | null
+  onu: {
+    id: number
+    olt_id: number | null
+    olt: string
+    pon: string
+    position: number
+    serial: string
+    estado: string
+    sinal_onu: number | null
+    sinal_olt: number | null
+    eventos: { los: number; dying_gasp: number }
+  } | null
+}
+
+export interface Reincidentes {
+  minutos: number
+  reincidente_min: number
+  itens: { login: string; cliente: string; desconexoes: number; falhas: number; conclusao: string; nivel: NivelAchado }[]
+}

@@ -79,6 +79,13 @@ slots, alertas de sinal, disparo de sincronizações (RQ background jobs) e cada
   com o motivo traduzido (`CATEGORIAS`/`REGRAS`); janelas sobrepostas caem na constraint única.
   Tela `/pppoe` (estilo log do Winbox, rolagem automática) via `GET /api/pppoe/eventos/` e
   `/api/pppoe/resumo/`. Testar sem gravar: `manage.py testar_concentrador "<nome>" --bruto`.
+  Período da coleta por concentrador no admin (1, 2 ou 5 min; "Coleta ligada" desliga).
+  **Segunda análise** dos reincidentes (mais de 5 quedas ou falhas em 30 min,
+  [olt/pppoe_analise.py](olt/pppoe_analise.py)): cruza, só com o Postgres, a situação do IXC
+  (última sincronização), o sinal da ONU, LOS/dying gasp da ONU no syslog da OLT e o padrão das
+  quedas, e dá a causa provável - `GET /api/pppoe/reincidentes/` e `/api/pppoe/cliente/<login>/`.
+  As ações da tela reaproveitam endpoints existentes sem mudá-los: ler sinal/atualizar do IXC
+  (`POST /api/onus/<id>/atualizar/`) e reiniciar a ONU (`POST /api/olt/onus/reset-lote/`).
 - **SSH para OLT**: `netmiko` (device_type `alcatel_aos`, definido por OLT cadastrada).
 - **Frontend**: React 19 + Vite + TypeScript, TanStack Query + TanStack Table, Tailwind 4,
   React Router 7, axios com interceptor de refresh de JWT.

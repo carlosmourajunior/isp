@@ -100,6 +100,8 @@ urlpatterns = [
     # Log PPPoE do NE8000 (desconexões e falhas de login) - olt/pppoe_views.py
     path('pppoe/eventos/', pppoe_views.pppoe_eventos, name='pppoe_eventos'),
     path('pppoe/resumo/', pppoe_views.pppoe_resumo, name='pppoe_resumo'),
+    path('pppoe/reincidentes/', pppoe_views.pppoe_reincidentes, name='pppoe_reincidentes'),
+    path('pppoe/cliente/<str:login>/', pppoe_views.pppoe_cliente, name='pppoe_cliente'),
 
     # Vistoria de CTO em campo (olt/vistoria_views.py)
     path('vistorias/', vistoria_views.vistoria_list, name='vistoria_list'),

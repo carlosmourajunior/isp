@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowDown, Pause, Play, Repeat } from 'lucide-react'
+import { ArrowDown, Pause, Play, Repeat, Stethoscope } from 'lucide-react'
 import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { PageHeader } from '@/components/PageHeader'
 import { SelectFilter } from '@/components/SelectFilter'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import type { EventoPppoe, Gravidade, PaginaEventos, ResumoPppoe } from '@/types/pppoe'
+import type { EventoPppoe, Gravidade, NivelAchado, PaginaEventos, Reincidentes, ResumoPppoe } from '@/types/pppoe'
+import { AnaliseClienteDrawer } from './AnaliseClienteDrawer'
 
 // Log PPPoE do NE8000 (conexões, desconexões e falhas de login) no estilo da janela de Log do Winbox: lista densa, mais novo embaixo,
 // rolagem automática enquanto você está no fim; rolou para cima, ela pausa e mostra "↓ N novas".
@@ -33,6 +34,13 @@ const CATEGORIAS = [
 ]
 
 // Mesma grade no cabeçalho e nas linhas (classe literal para o Tailwind enxergar).
+const COR_NIVEL: Record<NivelAchado, string> = {
+  critico: 'border-red-500/50 text-red-700 dark:text-red-300',
+  aviso: 'border-amber-500/50 text-amber-800 dark:text-amber-300',
+  info: 'border-border',
+  ok: 'border-border',
+}
+
 const TIPOS: Record<EventoPppoe['tipo'], { rotulo: string; cor: string }> = {
   conexao: { rotulo: 'conectou', cor: 'text-emerald-600 dark:text-emerald-400' },
   desconexao: { rotulo: 'desconectou', cor: '' },
@@ -94,6 +102,7 @@ export function PppoeLogPage() {
   const [carregado, setCarregado] = useState<{ chave: string; erro: string } | null>(null)
   const [novas, setNovas] = useState(0)
   const [aberto, setAberto] = useState<number | null>(null)
+  const [analisando, setAnalisando] = useState<string | null>(null)
 
   const q = useDebounce(busca.trim(), 400)
   const caixa = useRef<HTMLDivElement>(null)
@@ -209,6 +218,11 @@ export function PppoeLogPage() {
     refetchInterval: 15000,
   })
   const r = resumo.data
+  const reincidentes = useQuery({
+    queryKey: ['pppoe-reincidentes'],
+    queryFn: async () => (await api.get<Reincidentes>('/pppoe/reincidentes/')).data,
+    refetchInterval: 30000,
+  })
   const semColeta = r && !r.concentradores.some((c) => c.coleta_ativa)
   const comErro = r?.concentradores.filter((c) => c.coleta_ativa && c.ultimo_resultado.startsWith('Erro'))
 
@@ -266,7 +280,7 @@ export function PppoeLogPage() {
                       : 'border-amber-500/40 text-amber-700 dark:text-amber-400',
                   )}
                   title={`${l.cliente ? l.cliente + ' - ' : ''}${l.tipo === 'falha' ? 'login falhou' : 'caiu'} ${l.quedas}× em ${r.loop_janela_min} min`}
-                  onClick={() => setBusca(l.username)}
+                  onClick={() => setAnalisando(l.username)}
                 >
                   {l.username} ×{l.quedas}
                   {l.tipo === 'falha' && ' falhas'}
@@ -274,6 +288,33 @@ export function PppoeLogPage() {
               ))}
             </span>
           )}
+        </div>
+      )}
+
+      {reincidentes.data && reincidentes.data.itens.length > 0 && (
+        <div className="mb-3 rounded-md border border-border p-2">
+          <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium">
+            <Stethoscope className="size-3.5" /> Reincidentes (mais de {reincidentes.data.reincidente_min - 1} quedas ou
+            falhas em {reincidentes.data.minutos} min) - segunda análise:
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {reincidentes.data.itens.map((i) => (
+              <button
+                key={i.login}
+                onClick={() => setAnalisando(i.login)}
+                className={cn('rounded-md border px-2 py-1 text-left text-xs hover:bg-accent', COR_NIVEL[i.nivel])}
+                title={i.cliente}
+              >
+                <span className="font-data font-semibold">{i.login}</span>{' '}
+                <span className="text-muted-foreground">
+                  {i.desconexoes ? `${i.desconexoes} quedas` : ''}
+                  {i.desconexoes && i.falhas ? ' · ' : ''}
+                  {i.falhas ? `${i.falhas} falhas` : ''}
+                </span>
+                <span className="block">{i.conclusao}</span>
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -371,6 +412,12 @@ export function PppoeLogPage() {
                 <div className="grid gap-1 bg-muted/40 px-3 py-2 font-sans text-xs sm:grid-cols-2">
                   <p className="sm:col-span-2">
                     <span className={cn('font-medium', COR_GRAVIDADE[e.gravidade])}>{e.rotulo}:</span> {e.acao}
+                    <button
+                      className="ml-2 inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 hover:bg-accent"
+                      onClick={() => setAnalisando(e.username)}
+                    >
+                      <Stethoscope className="size-3" /> Analisar {e.username}
+                    </button>
                   </p>
                   <p>
                     <span className="text-muted-foreground">NE8000:</span> <span className="font-data">{e.motivo}</span>
@@ -398,6 +445,16 @@ export function PppoeLogPage() {
             </div>
           ))}
         </div>
+        {analisando && (
+          <AnaliseClienteDrawer
+            login={analisando}
+            onClose={() => setAnalisando(null)}
+            onFiltrar={(login) => {
+              setBusca(login)
+              setAnalisando(null)
+            }}
+          />
+        )}
         {novas > 0 && (
           <button
             onClick={irProFim}
