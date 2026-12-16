@@ -673,3 +673,20 @@ class OpticaDeUmaOnuTests(TestCase):
         onu = ONU.objects.get()
         self.assertEqual(onu.ont_rx_sig, -19.87)
         self.assertIsNotNone(onu.sinal_lido_em)
+
+
+class OnuOfflineTests(APITestCase):
+
+    def test_onu_offline_vira_a_causa_principal(self):
+        from olt.models import ONU, Olt
+
+        self.client.force_authenticate(User.objects.create_user('carlos', password='x'))
+        olt = Olt.objects.create(name='OLT Borda da Mata', host='10.0.0.1', username='u', password='p')
+        ONU.objects.create(olt=olt, pon='1/1/2/10', position=2, serial='TPLG0D738E58', mac='', oper_state='down',
+                           desc1='', desc2='', ont_rx_sig=None)
+        ClienteFibraIxc.objects.create(mac='TPLG0D738E58', nome='Borda Lar Ltda', login='bordalida', vinculado=True,
+                                       status_contrato='A', status_internet='A')
+        with mock.patch('olt.ixc_situacao.situacao_login', side_effect=RuntimeError('IXC fora')):
+            a = self.client.get(reverse('api:pppoe_cliente', kwargs={'login': 'bordalida'})).data
+        self.assertEqual(a['conclusao'], 'ONU offline agora')
+        self.assertIn('acabou de ser reiniciada', a['achados'][0]['detalhe'])

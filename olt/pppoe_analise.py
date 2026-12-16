@@ -156,6 +156,12 @@ def analisar(login, minutos=JANELA_PADRAO_MIN, agora=None, consultar_ixc=True):
             achados.append(_achado('aviso', 'ONU do cliente não encontrada',
                                    f'O IXC aponta o serial "{cliente.mac or "-"}", que não está nas ONUs sincronizadas.'))
     else:
+        if (onu.oper_state or '').lower() not in ('', 'up'):
+            achados.append(_achado(
+                'critico', 'ONU offline agora',
+                f'A OLT informou a ONU como "{onu.oper_state}" na leitura de {_quando(_status_lido_em(onu), agora)}. '
+                'Se ela acabou de ser reiniciada, aguarde 1-2 min e use "Ler sinal na OLT" de novo; se continuar '
+                'offline, ver energia na casa do cliente e a fibra.'))
         rx = onu.ont_rx_sig
         lido = f'Leitura de {_quando(onu.sinal_lido_em, agora)}.'
         if onu.sinal_lido_em is None or agora - onu.sinal_lido_em > LEITURA_ANTIGA:
