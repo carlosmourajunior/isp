@@ -378,9 +378,20 @@ export function PppoeLogPage() {
                 <span className={cn('truncate', COR_GRAVIDADE[e.gravidade])} title={e.acao}>
                   {e.rotulo}
                 </span>
-                <span className="truncate" title={e.cliente}>
+                <span className="flex min-w-0 items-center gap-1 whitespace-nowrap" title={e.cliente}>
                   <button
-                    className="font-semibold hover:underline"
+                    className="shrink-0 rounded bg-primary/15 p-0.5 text-primary hover:bg-primary hover:text-primary-foreground"
+                    title={`Analisar ${e.username}`}
+                    aria-label={`Analisar ${e.username}`}
+                    onClick={(ev) => {
+                      ev.stopPropagation()
+                      setAnalisando(e.username)
+                    }}
+                  >
+                    <Stethoscope className="size-3.5" />
+                  </button>
+                  <button
+                    className="shrink-0 font-semibold hover:underline"
                     onClick={(ev) => {
                       ev.stopPropagation()
                       setBusca(e.username)
@@ -390,13 +401,13 @@ export function PppoeLogPage() {
                   </button>
                   {e.em_loop >= 3 && (
                     <span
-                      className={cn('ml-1', e.tipo === 'falha' ? 'text-red-600' : 'text-amber-600')}
+                      className={cn('shrink-0', e.tipo === 'falha' ? 'text-red-600' : 'text-amber-600')}
                       title={`${e.tipo === 'falha' ? 'Login falhou' : 'Caiu'} ${e.em_loop}× em 30 min`}
                     >
                       🔁×{e.em_loop}
                     </span>
                   )}
-                  {e.cliente && <span className="ml-1 font-sans text-muted-foreground">{e.cliente}</span>}
+                  {e.cliente && <span className="min-w-0 truncate font-sans text-muted-foreground">{e.cliente}</span>}
                 </span>
                 <span>{e.ip}</span>
                 <span className="text-muted-foreground">{e.mac}</span>
@@ -413,10 +424,10 @@ export function PppoeLogPage() {
                   <p className="sm:col-span-2">
                     <span className={cn('font-medium', COR_GRAVIDADE[e.gravidade])}>{e.rotulo}:</span> {e.acao}
                     <button
-                      className="ml-2 inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 hover:bg-accent"
+                      className="ml-2 inline-flex items-center gap-1 rounded bg-primary px-2 py-0.5 font-medium text-primary-foreground hover:opacity-90"
                       onClick={() => setAnalisando(e.username)}
                     >
-                      <Stethoscope className="size-3" /> Analisar {e.username}
+                      <Stethoscope className="size-3.5" /> Analisar {e.username}
                     </button>
                   </p>
                   <p>

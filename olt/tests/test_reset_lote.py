@@ -97,20 +97,25 @@ class TaskTests(Base, TestCase):
         return resultados, conexoes
 
     def test_uma_sessao_por_olt_e_comando_certo(self):
-        resultados, conexoes = self._rodar(lambda cmd: '')
+        resultados, conexoes = self._rodar(lambda cmd, **kwargs: '')
         self.assertTrue(all(r['ok'] for r in resultados))
         c, conexao = conexoes['OLT Borda da Mata']
         c.connect.assert_called_once()
         self.assertEqual(
             [call.args[0] for call in conexao.send_command.call_args_list],
-            ['admin equipment ont interface 1/1/1/12/5 reboot with-active-image',
-             'admin equipment ont interface 1/1/1/12/6 reboot with-active-image'],
+            ['admin equipment ont interface 1/1/1/12/5 reboot with-active-image', 'exit all',
+             'admin equipment ont interface 1/1/1/12/6 reboot with-active-image', 'exit all'],
         )
+        # Alarmes desligados na sessão antes do reset (eles embaralhavam o prompt).
+        conexao.send_command_timing.assert_called_once_with('environment inhibit-alarms', read_timeout=10)
+        # Prompt aceito em qualquer contexto do ISAM, com tempo de sobra.
+        self.assertEqual(conexao.send_command.call_args_list[0].kwargs,
+                         {'expect_string': reset_lote.PROMPT_RE, 'read_timeout': 30})
         c.disconnect.assert_called_once_with(conexao)
         conexoes['OLT Ouro Fino'][0].connect.assert_called_once()
 
     def test_erro_da_cli_marca_a_onu_como_falha(self):
-        def cmd(c):
+        def cmd(c, **kwargs):
             return 'Error : instance does not exist' if c.endswith('/6 reboot with-active-image') else ''
         resultados, _ = self._rodar(cmd)
         por_serial = {r['serial']: r for r in resultados}
@@ -118,10 +123,28 @@ class TaskTests(Base, TestCase):
         self.assertFalse(por_serial['BORDA6']['ok'])
         self.assertIn('instance does not exist', por_serial['BORDA6']['erro'])
 
+    def test_olt_sem_confirmar_a_tempo(self):
+        from netmiko.exceptions import ReadTimeout
+
+        def cmd(c, **kwargs):
+            if c.endswith('/5 reboot with-active-image'):
+                raise ReadTimeout("Pattern not detected: 'typ:isadmin>\\#' in output.")
+            return ''
+        resultados, conexoes = self._rodar(cmd)
+        por_serial = {r['serial']: r for r in resultados}
+        self.assertFalse(por_serial['BORDA5']['ok'])
+        self.assertTrue(por_serial['BORDA5']['sem_confirmacao'])
+        self.assertIn('pode ter sido aplicado', por_serial['BORDA5']['erro'])
+        self.assertTrue(por_serial['BORDA6']['ok'])
+        # Abriu outra sessão depois do timeout.
+        self.assertEqual(conexoes['OLT Borda da Mata'][0].connect.call_count, 2)
+
     def test_falha_de_ssh_numa_onu_nao_para_o_lote(self):
         chamadas = {'n': 0}
 
-        def cmd(c):
+        def cmd(c, **kwargs):
+            if c == 'exit all':
+                return ''
             chamadas['n'] += 1
             if chamadas['n'] == 1:
                 raise OSError('socket fechado')

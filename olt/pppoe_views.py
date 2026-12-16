@@ -21,7 +21,8 @@ Endpoints da tela "Log PPPoE" (estilo log do Winbox). Só leem o Postgres - a co
     POST /api/pppoe/cliente/<login>/consultar-ixc/
         Refaz a análise consultando o IXC agora (ignora o cache de 5 min). Só leitura.
     POST /api/pppoe/cliente/<login>/ler-sinal/
-        Relê na OLT a PON da ONU do cliente (status, sinal, MAC) e refaz a análise. Toca a OLT:
+        Relê na OLT a PON da ONU do cliente (status, sinal na OLT, MAC) e a óptica da ONU (sinal
+        que a ONU recebe, com o horário) e refaz a análise. Toca a OLT:
         operador da OLT (olt_operator_required), sem a trava de IP interno do onus/<id>/atualizar/ -
         a tela é usada pelo subdomínio, de fora da rede.
 """
@@ -270,7 +271,16 @@ def pppoe_ler_sinal(request, login):
     if onu is None or onu.olt is None:
         return Response({'error': 'Não achei a ONU deste login (ou ela está sem OLT).'}, status=status.HTTP_404_NOT_FOUND)
     try:
-        _, mensagens = _da_olt(onu)
+        atual, mensagens = _da_olt(onu)
+        if atual is not None:
+            # _da_olt relê a PON (status e sinal que a OLT recebe); a potência que a ONU recebe
+            # vem de outro comando - sem ele a tela continuava mostrando a leitura da última
+            # atualização geral.
+            from .utils import olt_connector
+
+            rx, tx = olt_connector(atual.olt).optica_da_onu(atual.pon, atual.position)
+            mensagens.append(f"Sinal na ONU agora: {rx} dBm (TX {tx} dBm)." if rx is not None
+                             else "A OLT não devolveu a óptica da ONU (offline?).")
     except Exception:
         logging.getLogger('olt.connector').exception(f"PPPoE: leitura da ONU {onu.pon}/{onu.position} de {login} falhou")
         return Response({'error': 'Não foi possível ler a OLT agora.'}, status=status.HTTP_502_BAD_GATEWAY)

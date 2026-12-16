@@ -14,6 +14,8 @@ export interface ResultadoReset extends AlvoReset {
   serial: string
   ok: boolean
   erro?: string
+  /** A OLT não confirmou a tempo: o reset pode ter sido aplicado. */
+  sem_confirmacao?: boolean
 }
 
 export interface StatusResetLote {

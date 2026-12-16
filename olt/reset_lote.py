@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger('olt.user_activity')
 
 MAX_ONUS = 300
+# Qualquer prompt do ISAM: na raiz (typ:isadmin>#) ou num contexto (typ:isadmin>admin>equipment#).
+PROMPT_RE = r'[>#]\s*$'
 PON_RE = re.compile(r'^\d+/\d+/\d+/\d+$')
 # Erro da CLI do ISAM: "Error : instance does not exist", "invalid token"...
 ERRO_CLI_RE = re.compile(r'^\s*(error|invalid)\b', re.IGNORECASE | re.MULTILINE)
@@ -100,6 +102,38 @@ def _audit(user, alvo, resultado):
     )
 
 
+def abrir_sessao(conector):
+    """Conecta e desliga os alarmes NESTA sessão: a OLT imprime alarmes no próprio terminal e o
+    reset gera alarme da ONU na hora - a saída embaralhava e o netmiko não achava o prompt
+    ("Pattern not detected: 'typ:isadmin>\\#'"). A coleta de MAC já faz o mesmo."""
+    conexao = conector.connect()
+    try:
+        conexao.send_command_timing('environment inhibit-alarms', read_timeout=10)
+    except Exception:
+        logger.warning("Reset em lote: não consegui desligar os alarmes da sessão - seguindo")
+    return conexao
+
+
+def reiniciar(conexao, pon, position):
+    """Manda o reset e volta para a raiz da CLI. -> (ok, erro)."""
+    from netmiko.exceptions import ReadTimeout
+
+    try:
+        saida = conexao.send_command(comando_reset(pon, position), expect_string=PROMPT_RE, read_timeout=30)
+    except ReadTimeout:
+        return None, 'A OLT não confirmou a tempo: o reset pode ter sido aplicado - confira se a ONU reiniciou.'
+    try:
+        # Se o comando deixou a CLI num contexto (prompt ...>admin>...#), volta para a raiz.
+        conexao.send_command('exit all', expect_string=PROMPT_RE, read_timeout=10)
+    except Exception:
+        pass
+    erro = ERRO_CLI_RE.search(saida or '')
+    if erro:
+        linha = next((l.strip() for l in (saida or '').splitlines() if ERRO_CLI_RE.search(l)), 'erro')
+        return False, linha[:200]
+    return True, ''
+
+
 def reset_lote_task(alvos, user=''):
     """RQ: reinicia as ONUs em sequência, uma sessão SSH por OLT. Devolve os resultados."""
     from .utils import olt_connector
@@ -125,16 +159,17 @@ def reset_lote_task(alvos, user=''):
             try:
                 # Reabre a sessão se a anterior caiu no meio do lote.
                 if conexao is None or not conexao.is_alive():
-                    conexao = conector.connect()
-                saida = conexao.send_command(comando_reset(alvo['pon'], alvo['position']))
-                erro = ERRO_CLI_RE.search(saida or '')
-                if erro:
-                    linha = (saida or '').strip().splitlines()[0][:200] if saida and saida.strip() else 'erro'
-                    res.update(ok=False, erro=linha)
+                    conexao = abrir_sessao(conector)
+                ok, erro = reiniciar(conexao, alvo['pon'], alvo['position'])
+                if ok is None:
+                    # Sem confirmação: a sessão pode ter ficado num estado estranho - abre outra.
+                    res.update(ok=False, erro=erro, sem_confirmacao=True)
+                    conexao = None
                 else:
-                    res.update(ok=True)
-            except Exception as e:
-                res.update(ok=False, erro=str(e)[:200])
+                    res.update(ok=ok, **({'erro': erro} if erro else {}))
+            except Exception:
+                logger.exception(f"Reset em lote: falha na ONU {alvo['pon']}/{alvo['position']} (OLT {olt_id})")
+                res.update(ok=False, erro='Falha na conexão com a OLT (ver o log do rq_worker).')
                 conexao = None
             _audit(user, alvo, 'ok' if res['ok'] else f"erro: {res['erro']}")
             resultados.append(res)
