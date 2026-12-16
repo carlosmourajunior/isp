@@ -78,6 +78,8 @@ export interface AnaliseCliente {
     estado: string
     sinal_onu: number | null
     sinal_olt: number | null
+    sinal_onu_lido_em: string | null
+    sinal_olt_lido_em: string | null
     eventos: { los: number; dying_gasp: number }
   } | null
 }

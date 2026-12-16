@@ -587,7 +587,8 @@ class IxcAoVivoTests(APITestCase):
     def test_ler_sinal_exige_operador_e_nao_depende_de_ip_interno(self):
         url = reverse('api:pppoe_ler_sinal', kwargs={'login': 'brazcandido'})
         with mock.patch('olt.onu_atualizar_views._da_olt', return_value=(self.onu, ['Status lido da OLT'])) as da_olt, \
-                ixc_responde():
+                mock.patch('olt.utils.olt_connector') as conector, ixc_responde():
+            conector.return_value.optica_da_onu.return_value = (-19.8, 2.1)
             self.assertEqual(self.client.post(url).status_code, 403)
             da_olt.assert_not_called()
             self.user.user_permissions.add(Permission.objects.get(codename='operar_olt'))
@@ -601,7 +602,8 @@ class IxcAoVivoTests(APITestCase):
                                           REMOTE_ADDR='200.200.200.200')
         self.assertEqual(antigo.status_code, 403)
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.data['mensagens'], ['Status lido da OLT'])
+        self.assertEqual(r.data['mensagens'], ['Status lido da OLT', 'Sinal na ONU agora: -19.8 dBm (TX 2.1 dBm).'])
+        conector.return_value.optica_da_onu.assert_called_once_with('1/1/1/12', 5)
         self.assertEqual(r.data['analise']['onu']['serial'], 'TPLGCEFF5F78')
 
     def test_ler_sinal_sem_onu(self):
@@ -609,3 +611,65 @@ class IxcAoVivoTests(APITestCase):
         self.client.force_authenticate(User.objects.get(pk=self.user.pk))
         r = self.client.post(reverse('api:pppoe_ler_sinal', kwargs={'login': 'ninguem'}))
         self.assertEqual(r.status_code, 404)
+
+
+class HorarioDoSinalTests(APITestCase):
+    """A análise mostra quando cada sinal foi lido (pedido em 16/12/2026)."""
+
+    def setUp(self):
+        from olt.models import ONU, OntSnapshot, Olt
+
+        self.client.force_authenticate(User.objects.create_user('carlos', password='x'))
+        self.olt = Olt.objects.create(name='OLT Borda da Mata', host='10.0.0.1', username='u', password='p')
+        self.agora = datetime.now(UTC)
+        self.onu = ONU.objects.create(olt=self.olt, pon='1/1/2/10', position=2, serial='TPLG0D738E58', mac='m',
+                                      oper_state='up', desc1='', desc2='', ont_rx_sig=-25.23, olt_rx_sig=-22.5,
+                                      sinal_lido_em=self.agora - timedelta(hours=5))
+        OntSnapshot.objects.create(olt=self.olt, taken_at=self.agora - timedelta(minutes=12), pon='1/1/2/10',
+                                   position=2, serial='TPLG0D738E58', olt_rx_sig=-22.5)
+        ClienteFibraIxc.objects.create(mac='TPLG0D738E58', nome='Borda Lar Ltda', login='bordalida', vinculado=True,
+                                       status_contrato='A', status_internet='A')
+        p = mock.patch('olt.ixc_situacao.situacao_login', side_effect=RuntimeError('IXC fora'))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _analise(self):
+        return self.client.get(reverse('api:pppoe_cliente', kwargs={'login': 'bordalida'})).data
+
+    def test_horario_das_duas_leituras(self):
+        a = self._analise()
+        self.assertEqual(datetime.fromisoformat(a['onu']['sinal_onu_lido_em']), self.onu.sinal_lido_em)
+        self.assertEqual(datetime.fromisoformat(a['onu']['sinal_olt_lido_em']), self.agora - timedelta(minutes=12))
+
+    def test_leitura_antiga_avisa(self):
+        sinal = next(x for x in self._analise()['achados'] if x['titulo'].startswith('Sinal bom'))
+        self.assertIn('(há 5 h)', sinal['detalhe'])
+        self.assertIn('Leitura antiga', sinal['detalhe'])
+
+    def test_leitura_recente_nao_avisa(self):
+        self.onu.sinal_lido_em = self.agora - timedelta(minutes=3)
+        self.onu.save()
+        sinal = next(x for x in self._analise()['achados'] if x['titulo'].startswith('Sinal bom'))
+        self.assertIn('(há 3 min)', sinal['detalhe'])
+        self.assertNotIn('Leitura antiga', sinal['detalhe'])
+
+
+class OpticaDeUmaOnuTests(TestCase):
+
+    def test_le_grava_e_marca_o_horario(self):
+        from olt.models import ONU, Olt
+        from olt.utils import olt_connector
+
+        olt = Olt.objects.create(name='OLT', host='10.0.0.1', username='u', password='p')
+        ONU.objects.create(olt=olt, pon='1/1/2/10', position=2, serial='S', mac='m', oper_state='up',
+                           desc1='', desc2='', ont_rx_sig=-25.0)
+        conexao = mock.Mock()
+        conexao.send_command.return_value = (
+            "ont-idx            rx-signal-level  tx-signal-level  ont-voltage  olt-rx-sig-level\n"
+            "1/1/2/10/2         -19.870          2.150            3280         -21.4\n")
+        rx, tx = olt_connector(olt).optica_da_onu('1/1/2/10', 2, net_connect=conexao)
+        self.assertEqual((rx, tx), (-19.87, 2.15))
+        conexao.send_command.assert_called_once_with('show equipment ont optics 1/1/2/10/2', read_timeout=40)
+        onu = ONU.objects.get()
+        self.assertEqual(onu.ont_rx_sig, -19.87)
+        self.assertIsNotNone(onu.sinal_lido_em)

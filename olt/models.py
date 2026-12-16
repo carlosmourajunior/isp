@@ -92,6 +92,8 @@ class ONU(models.Model):
     olt_rx_sig = models.FloatField(verbose_name="OLT RX Signal", default=0, null=True, blank=True)
     ont_rx_sig = models.FloatField(verbose_name="ONT RX Signal", null=True, blank=True)
     ont_tx_sig = models.FloatField(verbose_name="ONT TX Signal", null=True, blank=True)
+    # Quando ont_rx/ont_tx foram lidos (show equipment ont optics): a tela mostra a idade da leitura.
+    sinal_lido_em = models.DateTimeField(null=True, blank=True, verbose_name="Sinal da ONU lido em")
     ont_olt = models.CharField(verbose_name="Distancia", max_length=200, default="0", null=True, blank=True)
     desc1 = models.CharField(verbose_name="Descrição_1", max_length=200)
     desc2 = models.CharField(verbose_name="Descrição_2", max_length=300)

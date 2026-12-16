@@ -23,7 +23,7 @@ from django.utils import timezone
 
 from . import ixc_situacao
 from .contrato import situacao_contrato
-from .models import ONU, ClienteFibraIxc, OntEvent, PppoeEvento
+from .models import ONU, ClienteFibraIxc, OntEvent, OntSnapshot, PppoeEvento
 from .pppoe import descricao_categoria
 from .sinal import ALERTA, CRITICO
 
@@ -57,6 +57,27 @@ def onu_do_login(login, cliente=None):
     if not (cliente and cliente.mac):
         return None
     return ONU.objects.select_related('olt').filter(serial=cliente.mac).order_by('-id').first()
+
+
+LEITURA_ANTIGA = timedelta(hours=1)
+
+
+def _quando(dt, agora):
+    """'09:27 (há 12 min)' / '15/12 22:10 (há 11 h)'."""
+    if dt is None:
+        return 'sem registro de horário'
+    local = dt.astimezone(TZ)
+    seg = int((agora - dt).total_seconds())
+    idade = (f'há {max(seg, 0) // 60} min' if seg < 3600 else f'há {seg // 3600} h' if seg < 172800
+             else f'há {seg // 86400} dias')
+    formato = '%H:%M' if local.date() == agora.astimezone(TZ).date() else '%d/%m %H:%M'
+    return f'{local:{formato}} ({idade})'
+
+
+def _status_lido_em(onu):
+    """Última leitura da PON dessa ONU (status e sinal que a OLT recebe) = último snapshot."""
+    return (OntSnapshot.objects.filter(olt_id=onu.olt_id, pon=onu.pon, position=onu.position)
+            .order_by('-taken_at').values_list('taken_at', flat=True).first())
 
 
 def _cliente(local, ixc):
@@ -136,20 +157,24 @@ def analisar(login, minutos=JANELA_PADRAO_MIN, agora=None, consultar_ixc=True):
                                    f'O IXC aponta o serial "{cliente.mac or "-"}", que não está nas ONUs sincronizadas.'))
     else:
         rx = onu.ont_rx_sig
+        lido = f'Leitura de {_quando(onu.sinal_lido_em, agora)}.'
+        if onu.sinal_lido_em is None or agora - onu.sinal_lido_em > LEITURA_ANTIGA:
+            lido += ' Leitura antiga: use "Ler sinal na OLT" para a potência atual.'
         if rx is None:
-            achados.append(_achado('info', 'Sem leitura de sinal da ONU', 'Use "Atualizar da OLT" para ler agora.'))
+            achados.append(_achado('info', 'Sem leitura de sinal da ONU',
+                                   f'Use "Ler sinal na OLT" para ler agora. {lido}'))
         elif rx < CRITICO:
             achados.append(_achado('critico', f'Sinal crítico: {rx:.2f} dBm',
                                    f'Abaixo de {CRITICO:.0f} dBm a ONU perde sincronismo e derruba a conexão. '
-                                   'Ver fibra, conectores e a caixa (CTO).'))
+                                   f'Ver fibra, conectores e a caixa (CTO). {lido}'))
         elif rx <= ALERTA:
             achados.append(_achado('aviso', f'Sinal no limite: {rx:.2f} dBm',
-                                   f'Entre {ALERTA:.0f} e {CRITICO:.0f} dBm: pode oscilar e causar quedas.'))
+                                   f'Entre {ALERTA:.0f} e {CRITICO:.0f} dBm: pode oscilar e causar quedas. {lido}'))
         elif rx > SINAL_FORTE:
             achados.append(_achado('aviso', f'Sinal forte demais: {rx:.2f} dBm',
-                                   'Acima de -8 dBm a ONU pode saturar. Conferir atenuação/splitter.'))
+                                   f'Acima de -8 dBm a ONU pode saturar. Conferir atenuação/splitter. {lido}'))
         else:
-            achados.append(_achado('ok', f'Sinal bom: {rx:.2f} dBm', 'Na última leitura da OLT.'))
+            achados.append(_achado('ok', f'Sinal bom: {rx:.2f} dBm', lido))
 
     # 3) O que a OLT viu dessa ONU na janela
     eventos_onu = Counter()
@@ -224,6 +249,10 @@ def analisar(login, minutos=JANELA_PADRAO_MIN, agora=None, consultar_ixc=True):
             'estado': onu.oper_state,
             'sinal_onu': onu.ont_rx_sig,
             'sinal_olt': onu.olt_rx_sig,
+            # Pedido em 16/12/2026: mostrar a idade de cada leitura (sinal na ONU e na OLT vêm de
+            # comandos diferentes e nem sempre são lidos juntos).
+            'sinal_onu_lido_em': onu.sinal_lido_em.isoformat() if onu.sinal_lido_em else None,
+            'sinal_olt_lido_em': (lambda t: t.isoformat() if t else None)(_status_lido_em(onu)),
             'eventos': {'los': eventos_onu[OntEvent.TYPE_LOS], 'dying_gasp': eventos_onu[OntEvent.TYPE_DYING_GASP]},
         },
     }

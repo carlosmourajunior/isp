@@ -282,10 +282,27 @@ class olt_connector():
             self.disconnect(net_connect)
 
         optics = parse_optics_output(output)
+        lido_em = timezone.now()
         onus = list(ONU.objects.filter(olt=self.olt))
         for onu in onus:
             onu.ont_rx_sig, onu.ont_tx_sig = optics.get((onu.pon, onu.position), (None, None))
-        ONU.objects.bulk_update(onus, ['ont_rx_sig', 'ont_tx_sig'], batch_size=500)
+            onu.sinal_lido_em = lido_em
+        ONU.objects.bulk_update(onus, ['ont_rx_sig', 'ont_tx_sig', 'sinal_lido_em'], batch_size=500)
+
+    def optica_da_onu(self, pon_str, position, net_connect=None):
+        """Lê agora a óptica de UMA ONU (show equipment ont optics <pon>/<pos>) e grava com o
+        horário. -> (ont_rx, ont_tx); (None, None) se a ONU estiver offline ('unknown')."""
+        propria = net_connect is None
+        net_connect = net_connect or self.connect()
+        try:
+            output = net_connect.send_command(f"show equipment ont optics {pon_str}/{position}", read_timeout=40)
+        finally:
+            if propria:
+                self.disconnect(net_connect)
+        rx, tx = parse_optics_output(output).get((pon_str, int(position)), (None, None))
+        ONU.objects.filter(olt=self.olt, pon=pon_str, position=position).update(
+            ont_rx_sig=rx, ont_tx_sig=tx, sinal_lido_em=timezone.now())
+        return rx, tx
 
     def update_port(self, slot, pon):
         return self.atualizar_pon(f"1/1/{slot}/{pon}")

@@ -95,7 +95,12 @@ slots, alertas de sinal, disparo de sincronizações (RQ background jobs) e cada
   (com bloqueio no IXC, o loop do roteador é consequência). `GET /api/pppoe/reincidentes/`,
   `/api/pppoe/cliente/<login>/`, `POST .../consultar-ixc/` (ignora o cache) e `.../ler-sinal/`
   (relê a ONU na OLT; `olt_operator_required`, sem `frontend_only` - a tela é usada pelo
-  subdomínio). Reset da ONU pelo `POST /api/olt/onus/reset-lote/`.
+  subdomínio) - este relê também a óptica da ONU (`show equipment ont optics <pon>/<pos>`) e
+  grava `ONU.sinal_lido_em`; a análise mostra a idade das duas leituras (sinal na ONU:
+  `sinal_lido_em`; sinal na OLT: último `OntSnapshot`). Reset da ONU pelo
+  `POST /api/olt/onus/reset-lote/`: a sessão roda `environment inhibit-alarms` antes (a OLT
+  imprime alarmes no terminal e o reset gera alarme da ONU na hora, o que quebrava a detecção do
+  prompt) e aceita o prompt em qualquer contexto do ISAM.
 - **SSH para OLT**: `netmiko` (device_type `alcatel_aos`, definido por OLT cadastrada).
 - **Frontend**: React 19 + Vite + TypeScript, TanStack Query + TanStack Table, Tailwind 4,
   React Router 7, axios com interceptor de refresh de JWT.
