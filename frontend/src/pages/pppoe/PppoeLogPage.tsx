@@ -48,7 +48,7 @@ const TIPOS: Record<EventoPppoe['tipo'], { rotulo: string; cor: string }> = {
 }
 
 const COLUNAS =
-  'grid grid-cols-[7.25rem_5.5rem_12rem_minmax(9rem,1.2fr)_7rem_6.75rem_3rem_3.75rem_minmax(8rem,2fr)] gap-x-3 px-3 text-xs'
+  'grid grid-cols-[7.25rem_5.5rem_12rem_minmax(9rem,1.2fr)_7rem_6.75rem_3rem_3.75rem_minmax(6rem,2fr)_6.25rem] items-center gap-x-3 px-3 text-xs'
 
 const COR_GRAVIDADE: Record<Gravidade, string> = {
   ok: 'text-emerald-600 dark:text-emerald-400',
@@ -356,7 +356,8 @@ export function PppoeLogPage() {
           <span>MAC</span>
           <span>VLAN</span>
           <span>Sessão</span>
-          <span>Mensagem do NE8000</span>
+          <span className="truncate">Mensagem do NE8000</span>
+          <span />
         </div>
         <div ref={caixa} onScroll={aoRolar} className="h-[calc(100%-2rem)] overflow-auto font-data text-xs">
           {!semMaisAntigos && itens.length > 0 && (
@@ -379,17 +380,6 @@ export function PppoeLogPage() {
                   {e.rotulo}
                 </span>
                 <span className="flex min-w-0 items-center gap-1 whitespace-nowrap" title={e.cliente}>
-                  <button
-                    className="shrink-0 rounded bg-primary/15 p-0.5 text-primary hover:bg-primary hover:text-primary-foreground"
-                    title={`Analisar ${e.username}`}
-                    aria-label={`Analisar ${e.username}`}
-                    onClick={(ev) => {
-                      ev.stopPropagation()
-                      setAnalisando(e.username)
-                    }}
-                  >
-                    <Stethoscope className="size-3.5" />
-                  </button>
                   <button
                     className="shrink-0 font-semibold hover:underline"
                     onClick={(ev) => {
@@ -418,6 +408,16 @@ export function PppoeLogPage() {
                 <span className="truncate text-muted-foreground" title={e.motivo}>
                   {e.motivo}
                 </span>
+                <button
+                  className="my-0.5 inline-flex items-center justify-center gap-1 rounded-md bg-primary px-2 py-1 font-sans text-[11px] font-semibold text-primary-foreground shadow-sm hover:opacity-90"
+                  title={`Analisar ${e.username}: IXC, sinal, eventos da ONU e ações`}
+                  onClick={(ev) => {
+                    ev.stopPropagation()
+                    setAnalisando(e.username)
+                  }}
+                >
+                  <Stethoscope className="size-3.5" /> Analisar
+                </button>
               </div>
               {aberto === e.id && (
                 <div className="grid gap-1 bg-muted/40 px-3 py-2 font-sans text-xs sm:grid-cols-2">
